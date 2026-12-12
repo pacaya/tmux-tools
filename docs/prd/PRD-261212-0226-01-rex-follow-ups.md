@@ -4,7 +4,7 @@ kind: prd
 status: active
 scale: epic
 stakes: internal
-gate: pending
+gate: passed 2026-12-12
 contracts: approved 2026-12-12
 contexts: [tmux-tools]
 terms: [Host, Host state, Host capabilities, Rex block, Main record, Subagent record, Resume command, Status report, Keep-alive wrap, Turn observation, Readiness, Idle detection]
@@ -68,6 +68,10 @@ contract:
       repository: tmux-tools
       record: PRD-261109-2223-01
       clause: p7-other-verbs
+    - relation: requires
+      repository: tmux-tools
+      record: PRD-261109-2223-01
+      clause: p6-state
 ---
 
 # Rex follow-ups
@@ -78,7 +82,7 @@ On Rex, a wait on a Claude pane can end while the main session still works, beca
 
 ## Outcome and scope
 
-tmux-tools takes Rex Host state from the main record, polls cheaply while Host state decides, addresses every block by its own session, reports the Resume command, and makes `launch` and `execute` panes report their status. `wait-idle` and `prompt` gain host-neutral wait intents (`--for turn|text`), and the agent-driving skills in repository `claude` move to them. This PRD owns these changes, their tests, and their release. Revised Rex rules live in their owning PRD-261112-2108-01 clauses (P2.3, P6.2, P6.6–P6.8, P7.5).
+tmux-tools takes Rex Host state from the main record, polls cheaply while Host state decides, addresses every block by its own session, reports the Resume command, and makes `launch` and `execute` panes report their status. `wait-idle` and `prompt` gain host-neutral wait intents (`--for turn|text`), and the agent-driving skills in repository `claude` move to them. This PRD owns these changes, their tests, and their release, including the P2.8 skill edits in repository `claude` (maintainer decision 2026-12-12); claude:PRD-261108-0235-01 keeps every other harness change. Revised Rex rules live in their owning PRD-261112-2108-01 clauses (P2.3, P6.2, P6.6–P6.8, P7.5).
 
 ## Required behavior
 
@@ -123,19 +127,19 @@ tmux-tools takes Rex Host state from the main record, polls cheaply while Host s
 
 1. On every host, the `launch` command text and the `execute` wrapper write a Status report `state=working:app=tmux-tools` before the command. After the command, they write `state=done:app=tmux-tools` when the exit code is 0, else `state=error:app=tmux-tools`. Both end reports carry `msg` = base64 of `exit <rc>`.
 2. The sequence is `ESC ] 7501 ; <pairs> ESC \`, written with `printf`. The `launch` text is `printf <working>; (<cmd>); rc=$?; printf <done|error>`, followed by `; exec $SHELL` on tmux, Rex, and Herdr (Keep-alive wrap). On Orca it has no `exec $SHELL`, because the login shell that runs `--command` stays (PRD-261107-0825-01 P9.9).
-3. A Status report `working` always counts as Host state for a wait. A Status report `done` or `error` counts only when it was updated after that wait started; an older one is ignored and the wait decides as if Host state were `null`. A Status report never makes delivery guaranteed and never confirms a submit or counts as Turn observation. Records of agents keep the PRD-261107-0825-01 P6.2 rule. A Status report is told apart by `app=tmux-tools`. On a host whose status read does not give `app`, `launch` and `execute` write no Status report. [OPEN: herdr-app]
+3. A Status report `working` always counts as Host state for a wait. A Status report `done` or `error` counts only when it was updated after that wait started; an older one is ignored and the wait decides as if Host state were `null`. A Status report never makes delivery guaranteed and never confirms a submit or counts as Turn observation. Records of agents keep the PRD-261107-0825-01 P6.2 rule. A Status report is told apart by `app=tmux-tools`. On a host that reads Host state from OSC 7501 and whose status read does not give `app`, `launch` and `execute` write no Status report; today this can apply only to Herdr. [OPEN: herdr-app]
 4. `launch --bare` writes no Status report. The `execute` markers, its exit-code report, and its completion rule do not change.
 
 ### P6 — Delivery order and release
 
 1. Delivery order: P2, then P3, then P4, then P5.
-2. The release is the next minor version. README states the Main-record rule, the Rex poll rule (P2.2), `resume_command`, and the Status report.
+2. The release is the next minor version. README states the Main-record rule, the wait intents (P2.2–P2.6), the Rex poll rule (P2.7), `resume_command`, and the Status report.
 
 ## Codebase fit
 
 - Reuse: `RexHost::status_records`, `Pending::observe`, `host_state_since`, `block_call`, `exec` (`core/src/host/rex.rs`); the wait loop in `core/src/idle.rs`; `wrap_keep_open` (`src/cmd/launch.rs`); `wrap_command` (`src/cmd/execute.rs`); `StatusJson` (`src/cmd/status.rs`); `KillJson` (`src/cmd/kill.rs`); `tests/contract/fake_rex.py` and `tests/contract/rex.rs`.
 - Conventions: `CONTEXT.md`; PRD-261107-0825-01 (Host port, P9.13 null rule); PRD-261112-2108-01 (Rex backend).
-- New homes: none. The wait-loop change stays in `core/src/idle.rs` behind the Host port; the skill change is in `user/skills/claude-cli/references/` of repository `claude`.
+- New homes: none. The wait-loop change stays in `core/src/idle.rs` behind the Host port; the P2.8 skill changes are in `user/skills/claude-cli/`, `user/skills/codex-developer/`, and `user/skills/codex-researcher/` of repository `claude`.
 - Planned-record dependencies: the `requires` references in frontmatter.
 - Active-plan overlaps: none in this repository. The `claude` repository changes the `rex` kill guard and the Rex SessionStart note (PRD-261108-0235-01 P5) in another session; this PRD does not edit either.
 
@@ -159,8 +163,8 @@ None.
 
 1. The default suite passes. Fake-`rex` cases: a Subagent record in `working` keeps a wait open after the Main record reports `idle`; the wait ends when the Subagent record clears; a background Subagent record after the send neither confirms a submit nor counts as Turn observation; a poll that Host state decides makes no capture and no `size` call; a block in another session is captured, prompted, and killed through `-s`; `resume_command` from an untrusted chosen record; `kill` with a failing resume read still closes the block; the `launch` and `execute` text sent carries the Status report sequences, and a non-zero exit gives `state=error` with `msg` = base64 of `exit <rc>`; `launch --bare` sends no Status report; a one-block lookup calls `rex block inspect` and no `rex ls` or `rex block ls`, and an inspect `not found` reports the block absent; `status` with a failing resume read reports `resume_command: null`.
 2. `TMUX_TOOLS_LIVE_REX=1` adds: a Claude pane with a background subagent, where `wait-idle` ends only after the subagent ends; `kill` of a Claude pane reports a `resume_command` that holds `--resume <uuid>`; a `launch` block shows `working`, then `done`, in `program_status`; a pane in another Rex session is captured and killed.
-3. Live checks before release: on Herdr, a `launch` pane reports `working`, then `done`; on Orca, the result is recorded in README (status shown, or ignored without visible text); on tmux, the Status report leaves no visible text in `capture`.
-4. Fake-host cases for P2: the same screen match during `working` ends `--for text` but not `--for turn`; `done` without the text does not end `--for text`; a `null` host with `--fallback-until` ends on the regex and a quiet screen without it times out; Host state followed by `null` keeps the wait; a failed status read errors; each P2.5 combination exits 1 before any send; calls without `--for` behave as before; `completion_source` and `host_state` come from the ending snapshot; an older wrapper `working` keeps a wait and an older `done` does not end it; a spawn with only `REX_BLOCK` set lands in the calling block's session.
+3. Live checks before release: on Herdr, a `launch` pane reports `working`, then `done` when `hc get` gives `app`, and its launch text carries no Status report otherwise; on Orca, the result is recorded in README (status shown, or ignored without visible text); on tmux, the Status report leaves no visible text in `capture`.
+4. Fake-host cases for P2: the same screen match during `working` ends `--for text` but not `--for turn`; `done` without the text does not end `--for text`; a `null` host with `--fallback-until` ends on the regex and a quiet screen without it times out; Host state followed by `null` keeps the wait; a failed status read errors; each P2.5 combination exits 1 before any send; calls without `--for` behave as before; `completion_source` and `host_state` come from the ending snapshot; an older wrapper `working` keeps a wait and an older `done` does not end it; a wrapper `done` written after the send gives `submit: accepted`, is not a Turn observation, and does not make delivery guaranteed; a spawn with only `REX_BLOCK` set lands in the calling block's session.
 5. A driven claude-cli run and a codex-researcher run on Rex complete with the P2.8 command lines, and the same skill text runs on tmux.
 
 Rollback is reverting the release and the skill commit.
