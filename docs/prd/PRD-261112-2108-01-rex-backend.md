@@ -136,14 +136,14 @@ Under Rex, panes that `tmux-tools` creates do not show in the Rex app and get no
 
 1. `TMUX_TOOLS_HOST` accepts `tmux`, `orca`, `rex`, and `herdr`. Any other value fails with exit 1 and names all four.
 2. Detection order, first match: `$TMUX` set → `tmux`; `ORCA_TERMINAL_HANDLE` set → `orca`; `REX_BLOCK` set → `rex`; `HC_TERMINAL_ID` set → `herdr`. Under tmux the host stays `tmux` unless `TMUX_TOOLS_HOST=rex`.
-3. Every `rex` invocation passes `--autostart=false`, and passes `-S "$REX_SERVER"` when `REX_SERVER` is set. The P4.1 sweep check still passes `--autostart=false`; it replaces only the `-S "$REX_SERVER"` rule with the stored address of the directory it checks.
+3. Every `rex` invocation passes `--autostart=false`, and passes `-S "$REX_SERVER"` when `REX_SERVER` is set. Every invocation that names a block also passes `-s <block id>`, so a block in another Rex session is reached. The P4.1 sweep check still passes `--autostart=false`; it replaces only the `-S "$REX_SERVER"` rule with the stored address of the directory it checks.
 4. Rex is unreachable when `rex` is not on `PATH` or `rex server status --json` fails. When Rex is selected and unreachable, the invocation fails with exit 1, names `rex` and the selection source, and never falls back to another host (PRD-261107-0825-01 P3.4).
 5. `server_identity` is `instance_id` from `rex server status --json`.
 6. Every lookup of the calling pane goes through the Host port: `self`, `status` without `--target`, the self-pane refusal, and the Pane record's `parent` use `REX_BLOCK` on Rex and never read `$TMUX` or `TMUX_PANE` there, also when a stale `TMUX_PANE` is set. Without `REX_BLOCK`, `self` and every verb that acts on the calling pane without `--target` exits 1 and names `REX_BLOCK`.
 
 ### P3 — Placement and visibility
 
-1. The session of a new block, first match: the `--target` block's session; `REX_SESSION`; `TMUX_TOOLS_REX_SESSION`. When none gives a session, the spawn exits 1, names `REX_SESSION` and `TMUX_TOOLS_REX_SESSION`, and creates nothing.
+1. The session of a new block, first match: the `--target` block's session; `REX_SESSION`; `TMUX_TOOLS_REX_SESSION`; the session of the calling block (`REX_BLOCK`). When none gives a session, the spawn exits 1, names `REX_SESSION`, `TMUX_TOOLS_REX_SESSION`, and `REX_BLOCK`, and creates nothing.
 2. No `--split`, and `--split window`: `rex run -s <session>`, which opens a new Rex window (a tab in the Rex app) in that session.
 3. `--split h` → `rex split --split=right`, and `--split v` → `rex split --split=below`, with `-b <anchor>`. The anchor is the `--target` block, else the calling block. When neither exists, the spawn exits 1, names `REX_BLOCK`, and creates nothing.
 4. Every create passes `--focus=false`, `--label <label>`, `--cwd <cwd>`, and `--json`, and never `--keep-open`. The label is the first 128 characters of the pane name, because a Rex label holds at most 128 characters. Pane names keep no length limit.
@@ -168,13 +168,13 @@ Under Rex, panes that `tmux-tools` creates do not show in the Rex app and get no
 ### P6 — Host state and prompt
 
 1. Capabilities: `native_state` and `submit_confirmation` true; `tile`, `rebalance`, `size`, and `notify` false.
-2. Host state comes from the `rex block call -b <block> program_status` record with the newest `updated_at`: `idle`, `working`, `blocked`, and `done` map to themselves; `error` maps to `blocked`; no record maps to `null`. `status --format json` reports `host_word` as that record's `state`, or `null`. Waits follow PRD-261107-0825-01 P6.2.
+2. Host state comes from `rex block call -b <block> program_status`. It is `working` when any record with an `id` (a subagent record) has state `working`. Otherwise it maps the record with no `id` (the main record): `idle`, `working`, `blocked`, and `done` map to themselves; `error` maps to `blocked`; no main record maps to `null`. `status --format json` reports `host_word` as the main record's `state`, `working` when a subagent record decided, or `null`. Waits follow PRD-261107-0825-01 P6.2.
 3. `prompt` sends the text with `rex api call block.event` (event type `paste`, payload `text`), then `rex send-key -b <block> enter`.
 4. Delivery (PRD-260918-0323-01 P1) is guaranteed when `modes` reports mode 2004 on before the send. A multi-line prompt to a block without mode 2004 on is refused before any transmission; other prompts to such a block are sent as unavailable delivery.
 5. When `api_revision` from `rex server status --json` is below 12, `prompt` exits 1 before any transmission with stderr `rex api revision <n> is older than 12`. Other verbs keep working. A revision above 12 is accepted.
-6. `submit` is `confirmed` when the Host state before the send was not `working`, and after the send a `program_status` record has `updated_at` after the send and a Host state (P6.2) of `working`, `done`, or `blocked`; a raw `error` record therefore confirms. Otherwise `submit` is `accepted`. No event stream is read.
-7. A `program_status` record with `updated_at` after the send is a Turn observation, also when no record after the send has state `working`.
-8. In the settle step of `prompt`, a Host state ends the settle only when its `program_status` record has `updated_at` after the send. An older `idle` or `done` record never ends the settle.
+6. `submit` is `confirmed` when the main record's state before the send did not map (P6.2) to `working`, and after the send the main record has `updated_at` after the send and a state that maps (P6.2) to `working`, `done`, or `blocked`; a raw `error` main record therefore confirms. A subagent record never confirms. Otherwise `submit` is `accepted`. No event stream is read.
+7. A main record with `updated_at` after the send is a Turn observation, also when its state is not `working`. A subagent record is not a Turn observation.
+8. In the settle step of `prompt`, a Host state ends the settle only when the main record has `updated_at` after the send and no subagent record is `working`. An older `idle` or `done` main record never ends the settle.
 
 ### P7 — notify, self, list, kill, launch
 
@@ -182,7 +182,7 @@ Under Rex, panes that `tmux-tools` creates do not show in the Rex app and get no
 2. `self --format json` reports `host: "rex"`. `driven` is true when a live record holds `REX_BLOCK`.
 3. `list` rows on Rex: `pane` is the block id, `session` is the Rex session id, and `status` is `running`, `dead`, or `unknown` (P4.3); rows gain no `window` key. In a result that already carries a `window` value (`status`, `spawn-agent`, `launch`), it is the Rex window id. Every `--format json` key that the result has on tmux and that has no Rex source is `null` (the PRD-261107-0825-01 P9.13 rule).
 4. `kill` resolves the name, applies the self-pane refusal and the Ownership check, runs `rex block close <block>`, and then deletes the record. A `not_found` result counts as success.
-5. `launch` runs `(<command>); exec $SHELL` (Keep-alive wrap). `--bare` runs the command with no wrap, so the block closes when the command exits.
+5. `launch` runs the Keep-alive wrap `(<command>); exec $SHELL`, with the Status reports of PRD-261212-0226-01 P5 before and after the command. `--bare` runs the command with no wrap, so the block closes when the command exits.
 6. `claude-teams` sets up a Team on host `rex` per PRD-261115-0921-01: the Leader handle is `REX_BLOCK`, and without it the Launcher fails open per PRD-261108-0447-01 P2.7 with `<reason>` `REX_BLOCK is unset` (PRD-261115-0921-01 P2.2). The tmux, Orca, and Herdr Launcher paths do not change.
 
 ### P8 — Contract tests
