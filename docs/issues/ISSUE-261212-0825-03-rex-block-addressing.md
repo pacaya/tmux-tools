@@ -1,0 +1,69 @@
+---
+id: ISSUE-261212-0825-03
+kind: issue
+category: bug
+status: draft
+brief_contract: agent-brief.v3
+context: tmux-tools
+summary: Rex calls address every block with -s <block id>, one-block lookups use block inspect, and a new block falls back to the calling block's session
+terms: [Rex block, Target]
+contract:
+  schema: planning-contracts.record.v1
+  clauses:
+    - id: acceptance
+      heading: Agent Brief
+  references:
+    - relation: requires
+      repository: tmux-tools
+      record: PRD-261212-0226-01
+      clause: p3-addressing
+    - relation: requires
+      repository: tmux-tools
+      record: PRD-261212-0226-01
+      clause: contracts
+    - relation: requires
+      repository: tmux-tools
+      record: PRD-261112-2108-01
+      clause: p2-selection
+    - relation: requires
+      repository: tmux-tools
+      record: PRD-261112-2108-01
+      clause: p3-placement
+    - relation: requires
+      repository: tmux-tools
+      record: PRD-261112-2108-01
+      clause: p4-registration
+    - relation: requires
+      repository: tmux-tools
+      record: PRD-261112-2108-01
+      clause: p6-state
+    - relation: implementation_after
+      repository: tmux-tools
+      record: ISSUE-261212-0825-01
+---
+## Agent Brief
+
+**Outcome and scope:** On Rex, tmux-tools reaches a block in any session, finds one block in one call, and places a new block in the calling block's session when no other source gives one. Owns PRD-261212-0226-01 P3 and the revised PRD-261112-2108-01 P2.3 and P3.1.
+
+**Required sources:** PRD-261212-0226-01 P3 and Contracts (Rex calls used); PRD-261112-2108-01 P2.3 (flags), P3.1 (session source), P4.3–P4.4 (listings that stay).
+
+**Current observable:** From a Rex terminal, `capture`, `status`, `prompt`, or `kill` on a registered block in another Rex session fails or reports it absent, because `rex … -b <block>` resolves only in the caller's session. A no-split `spawn-agent` or `launch` with only `REX_BLOCK` set exits 1 naming `REX_SESSION`. Each one-block lookup runs `rex ls` plus `rex block ls` for every session.
+
+**Required change:**
+- Every `rex` call that names a block passes `-s <block id>`.
+- One-block lookups use `rex block inspect -s <block> <block> --json`; `not found` means absent.
+- `rex ls`/`rex block ls` remain only for the P4.3 listing and P4.4 recovery.
+- The session fallback and its stderr text per PRD-261112-2108-01 P3.1.
+- `tests/contract/fake_rex.py` resolves `-b` without `-s` only in the caller's session.
+- Resolve `[OPEN: inspect-revision]` at triage.
+
+**Acceptance:**
+- [ ] Given a registered block in a session other than the caller's, when `capture`, `status --format json`, `prompt`, and `kill` target it by name, then each succeeds on that block and `kill` closes it and deletes its record, observable at the CLI and `list`.
+- [ ] Given a block id that no session has, when `status --target <id>` runs, then it reports the pane absent, observable at the CLI.
+- [ ] Given `status --target <name>` on a live block, when it runs, then the fake `rex` log shows `block inspect` and no `rex ls` or `rex block ls`, observable at the fake call log.
+- [ ] Given only `REX_BLOCK` set (no `REX_SESSION`, no `TMUX_TOOLS_REX_SESSION`), when `launch --name x --cmd true` runs with no split, then the block is created in the calling block's session; with none of the three set, it exits 1 naming `REX_SESSION`, `TMUX_TOOLS_REX_SESSION`, and `REX_BLOCK`, observable at the CLI.
+- [ ] Given an ambiguous create, when P4.4 recovery runs, then it still lists the target session's blocks, observable at the existing P4.4 contract cases.
+
+**Verification and release:** Default suite passes. The implementer runs `TMUX_TOOLS_LIVE_REX=1`, which captures and kills a pane in another Rex session; it gates closure and its result goes in the closing report. Released by ISSUE-261212-0825-05.
+
+**Out of scope:** `idempotency_key`; `resume_command`; wait rules.
