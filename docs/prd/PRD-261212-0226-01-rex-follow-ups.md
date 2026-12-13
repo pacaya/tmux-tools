@@ -108,12 +108,12 @@ tmux-tools takes Rex Host state from the main record, polls cheaply while Host s
 5. These combinations exit 1 before any transmission: `--for turn` with `--until`; `--for turn` with both `--fallback-until` and `--idle-seconds`; `--for text` without `--until`, or with `--idle-seconds` or `--fallback-until`; `--fallback-until` without `--for turn`. An option counts as given only when it is on the command line, as Clap reports it, not when it comes from a default.
 6. `--format json` of `wait-idle` and `prompt` reports `completion_source`: `host_state`, `fallback_regex`, `surface`, `screen_idle`, `text`, or `timeout`. `host_state` in the result is the snapshot that ended the wait, not a new read.
 7. On Rex, while Host state decides, a poll reads only `program_status`. No capture and no `size` call are made at that poll, and that time does not count as quiet time. When the wait ends or times out, one capture gives `final_capture`. Other hosts keep their poll reads.
-8. The skills in repository `claude` that drive agent panes (claude-cli, codex-developer, codex-researcher) use the same command lines on every host: turn waits use `--for turn --fallback-until <the skill's existing ready regex>` with no `--idle-seconds`; startup and marker waits use `--for text --until <regex>`. No skill text names a host.
+8. The skills in repository `claude` that drive agent panes (claude-cli, codex-developer, and codex-researcher in `user/skills/` and `codex/skills/`; claude-developer and claude-researcher in `codex/skills/`) use the same command lines on every host: turn waits use `--for turn --fallback-until <the skill's existing ready regex>` with no `--idle-seconds`; startup and marker waits use `--for text --until <regex>`. No skill text names a host.
 
 ### P3 — Block addressing and lookup
 
 1. Every `rex` call that names a block passes `-s <block id>` (PRD-261112-2108-01 P2.3).
-2. A lookup of one block (whether it exists, its session) is `rex block inspect -s <block> <block> --json`, which gives `session_id`. A `not found` answer means the block does not exist. `rex ls` and `rex block ls` are read only for the P4.3 listing (Pane record checks and `list`) and the P4.4 ambiguous-create recovery of PRD-261112-2108-01.
+2. A lookup of one block (whether it exists, its session) is `rex block inspect -s <block> <block> --json`, which gives `session_id`. A check of one registered name's Pane record uses this lookup: a `not found` answer makes the record `dead`; any other failure counts as an incomplete listing for that name (PRD-261107-0825-01 P4.5). `rex ls` and `rex block ls` are read only for the `list` listing (PRD-261112-2108-01 P4.3) and the P4.4 ambiguous-create recovery of PRD-261112-2108-01.
 3. A new block's session falls back to the calling block's session, read with the P3.2 lookup of `REX_BLOCK` (PRD-261112-2108-01 P3.1).
 4. The `api_revision` that `rex block inspect` needs is checked against the floor of PRD-261112-2108-01 P6.5. [OPEN: inspect-revision]
 
@@ -132,14 +132,14 @@ tmux-tools takes Rex Host state from the main record, polls cheaply while Host s
 
 ### P6 — Delivery order and release
 
-1. Delivery order: P2, then P3, then P4, then P5.
+1. Delivery order: P2.1–P2.7, then P3, then P4, then P5 and the P6.2 release; P2.8 starts after that release is installed.
 2. The release is the next minor version. README states the Main-record rule, the wait intents (P2.2–P2.6), the Rex poll rule (P2.7), `resume_command`, and the Status report.
 
 ## Codebase fit
 
 - Reuse: `RexHost::status_records`, `Pending::observe`, `host_state_since`, `block_call`, `exec` (`core/src/host/rex.rs`); the wait loop in `core/src/idle.rs`; `wrap_keep_open` (`src/cmd/launch.rs`); `wrap_command` (`src/cmd/execute.rs`); `StatusJson` (`src/cmd/status.rs`); `KillJson` (`src/cmd/kill.rs`); `tests/contract/fake_rex.py` and `tests/contract/rex.rs`.
 - Conventions: `CONTEXT.md`; PRD-261107-0825-01 (Host port, P9.13 null rule); PRD-261112-2108-01 (Rex backend).
-- New homes: none. The wait-loop change stays in `core/src/idle.rs` behind the Host port; the P2.8 skill changes are in `user/skills/claude-cli/`, `user/skills/codex-developer/`, and `user/skills/codex-researcher/` of repository `claude`.
+- New homes: none. The wait-loop change stays in `core/src/idle.rs` behind the Host port; the P2.8 skill changes are in the P2.8 skill directories of repository `claude`.
 - Planned-record dependencies: the `requires` references in frontmatter.
 - Active-plan overlaps: none in this repository. The `claude` repository changes the `rex` kill guard and the Rex SessionStart note (PRD-261108-0235-01 P5) in another session; this PRD does not edit either.
 

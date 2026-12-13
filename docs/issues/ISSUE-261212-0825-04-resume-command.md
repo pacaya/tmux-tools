@@ -2,7 +2,7 @@
 id: ISSUE-261212-0825-04
 kind: issue
 category: enhancement
-status: draft
+status: needs-triage
 brief_contract: agent-brief.v3
 context: tmux-tools
 summary: status and kill JSON report resume_command from Rex program_resume_records, read by kill before it closes the block

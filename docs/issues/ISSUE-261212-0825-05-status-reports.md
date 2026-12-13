@@ -2,7 +2,7 @@
 id: ISSUE-261212-0825-05
 kind: issue
 category: enhancement
-status: draft
+status: needs-triage
 brief_contract: agent-brief.v3
 context: tmux-tools
 summary: launch and execute write OSC 7501 Status reports on every host, with app=tmux-tools exclusions for waits, delivery, and submit; release of PRD-261212-0226-01

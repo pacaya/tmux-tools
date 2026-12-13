@@ -2,7 +2,7 @@
 id: ISSUE-261212-0825-01
 kind: issue
 category: enhancement
-status: draft
+status: needs-triage
 brief_contract: agent-brief.v3
 context: tmux-tools
 summary: Host-neutral wait intents (--for turn|text, --fallback-until), Rex Host state from the Main record, and status-only Rex polls
