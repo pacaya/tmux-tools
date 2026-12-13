@@ -1,0 +1,107 @@
+{
+  "approval_id": "dispatch-20261213T232754Z",
+  "impact_disposition": {
+    "checked_revisions": [
+      {
+        "revision": "fd1e8a784d127631d0dbb5015a9b361647151efa",
+        "sha256": "4f3186b44eac6fb0216ee87b1f469f422617cadb577ee7033ab286156b50986c",
+        "target": "tmux-tools:PRD-261107-0825-01#p4-registration"
+      },
+      {
+        "revision": "fd1e8a784d127631d0dbb5015a9b361647151efa",
+        "sha256": "6b2eb1fbd83eaa40af4b96d98442b69f4cdcc43c00acbde2a864611d425c035c",
+        "target": "tmux-tools:PRD-261108-0447-01#p2-launcher"
+      },
+      {
+        "revision": "fd1e8a784d127631d0dbb5015a9b361647151efa",
+        "sha256": "8e55b9e1fbf82f8d97489019e397315a79ec9161d3cd5140d7f5b6262a168cce",
+        "target": "tmux-tools:PRD-261112-2108-01#p2-selection"
+      },
+      {
+        "revision": "fd1e8a784d127631d0dbb5015a9b361647151efa",
+        "sha256": "4d112d39cd548f9bd66e9d149a6531b0d10ab61ea93091506dd26ca8320fcdb0",
+        "target": "tmux-tools:PRD-261112-2108-01#p3-placement"
+      },
+      {
+        "revision": "fd1e8a784d127631d0dbb5015a9b361647151efa",
+        "sha256": "f59ba84f31b4143198dd99006c67bfefdcb7a599a2f792dfd9fbe0bb985fe164",
+        "target": "tmux-tools:PRD-261112-2108-01#p4-registration"
+      },
+      {
+        "revision": "fd1e8a784d127631d0dbb5015a9b361647151efa",
+        "sha256": "4d5b12b07f1a9c096134dbde3227de3dcf28d356d8c10c39c6b1b8611f565447",
+        "target": "tmux-tools:PRD-261112-2108-01#p6-state"
+      },
+      {
+        "revision": "fd1e8a784d127631d0dbb5015a9b361647151efa",
+        "sha256": "21db28486cf4c2be88534fdc34f41395d01caa008bcf4b706c84e640c0481031",
+        "target": "tmux-tools:PRD-261112-2108-01#p7-other-verbs"
+      },
+      {
+        "revision": "fd1e8a784d127631d0dbb5015a9b361647151efa",
+        "sha256": "70a4f41841d4e42d5dac0a2857b1e8a7ca51d3b1ea5c18c54778e8645d3c4ef3",
+        "target": "tmux-tools:PRD-261212-0226-01#contracts"
+      },
+      {
+        "revision": "fd1e8a784d127631d0dbb5015a9b361647151efa",
+        "sha256": "907ff49128d58d47a322fae2aa82df6ca9f34d74cd252578ce8db0619cbaa051",
+        "target": "tmux-tools:PRD-261212-0226-01#p3-addressing"
+      }
+    ],
+    "status": "accepted"
+  },
+  "issue": {
+    "revision": "0d22dbd5247b253a97fbcd9d0bf18902f97e0613",
+    "sha256": "2bebb7d7ac62be73dcd1ce397a6df999db877b32c238a347f666b642d4b1923c",
+    "target": "tmux-tools:ISSUE-261212-0825-03"
+  },
+  "resolution_mode": "canonical",
+  "schema": "planning-contracts.revision.v2",
+  "sources": [
+    {
+      "revision": "fd1e8a784d127631d0dbb5015a9b361647151efa",
+      "sha256": "4f3186b44eac6fb0216ee87b1f469f422617cadb577ee7033ab286156b50986c",
+      "target": "tmux-tools:PRD-261107-0825-01#p4-registration"
+    },
+    {
+      "revision": "fd1e8a784d127631d0dbb5015a9b361647151efa",
+      "sha256": "6b2eb1fbd83eaa40af4b96d98442b69f4cdcc43c00acbde2a864611d425c035c",
+      "target": "tmux-tools:PRD-261108-0447-01#p2-launcher"
+    },
+    {
+      "revision": "fd1e8a784d127631d0dbb5015a9b361647151efa",
+      "sha256": "8e55b9e1fbf82f8d97489019e397315a79ec9161d3cd5140d7f5b6262a168cce",
+      "target": "tmux-tools:PRD-261112-2108-01#p2-selection"
+    },
+    {
+      "revision": "fd1e8a784d127631d0dbb5015a9b361647151efa",
+      "sha256": "4d112d39cd548f9bd66e9d149a6531b0d10ab61ea93091506dd26ca8320fcdb0",
+      "target": "tmux-tools:PRD-261112-2108-01#p3-placement"
+    },
+    {
+      "revision": "fd1e8a784d127631d0dbb5015a9b361647151efa",
+      "sha256": "f59ba84f31b4143198dd99006c67bfefdcb7a599a2f792dfd9fbe0bb985fe164",
+      "target": "tmux-tools:PRD-261112-2108-01#p4-registration"
+    },
+    {
+      "revision": "fd1e8a784d127631d0dbb5015a9b361647151efa",
+      "sha256": "4d5b12b07f1a9c096134dbde3227de3dcf28d356d8c10c39c6b1b8611f565447",
+      "target": "tmux-tools:PRD-261112-2108-01#p6-state"
+    },
+    {
+      "revision": "fd1e8a784d127631d0dbb5015a9b361647151efa",
+      "sha256": "21db28486cf4c2be88534fdc34f41395d01caa008bcf4b706c84e640c0481031",
+      "target": "tmux-tools:PRD-261112-2108-01#p7-other-verbs"
+    },
+    {
+      "revision": "fd1e8a784d127631d0dbb5015a9b361647151efa",
+      "sha256": "70a4f41841d4e42d5dac0a2857b1e8a7ca51d3b1ea5c18c54778e8645d3c4ef3",
+      "target": "tmux-tools:PRD-261212-0226-01#contracts"
+    },
+    {
+      "revision": "fd1e8a784d127631d0dbb5015a9b361647151efa",
+      "sha256": "907ff49128d58d47a322fae2aa82df6ca9f34d74cd252578ce8db0619cbaa051",
+      "target": "tmux-tools:PRD-261212-0226-01#p3-addressing"
+    }
+  ]
+}
