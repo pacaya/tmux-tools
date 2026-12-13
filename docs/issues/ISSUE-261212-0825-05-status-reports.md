@@ -2,7 +2,7 @@
 id: ISSUE-261212-0825-05
 kind: issue
 category: enhancement
-status: needs-triage
+status: ready-for-agent
 brief_contract: agent-brief.v3
 context: tmux-tools
 summary: launch and execute write OSC 7501 Status reports on every host, with app=tmux-tools exclusions for waits, delivery, and submit; release of PRD-261212-0226-01
@@ -75,12 +75,15 @@ contract:
 - The `launch` text and the `execute` wrapper per P5.1–P5.2, including the Orca form; `launch --bare` unchanged.
 - The wait rule for Status reports per P5.3, applied to the waits of PRD-261212-0226-01 P2.3 and PRD-261107-0825-01 P6.2.
 - The `app=tmux-tools` exclusions in Rex P6.6–P6.7 and Herdr P6.5–P6.6.
-- Resolve `[OPEN: herdr-app]` at triage. If `hc get` gives no `app`, Herdr panes write no Status report.
+- Before coding the Herdr branch, resolve `[OPEN: herdr-app]`: write an OSC 7501 report with `app` in a live Herdr pane and check whether `hc get --json` returns `app`. The answer selects the Herdr `launch`/`execute` text and the conditional acceptance, and goes in the closing report. If `hc get` gives no `app`, Herdr panes write no Status report.
 - README per P6.2. Version bump to the next minor.
 - `CONTEXT.md` terms per PRD-261212-0226-01 P1.
 
 **Acceptance:**
-- [ ] Given `launch --cmd 'exit 3'` and `execute 'true'`, when the text sent to the host is inspected, then it carries `state=working:app=tmux-tools` before the command, `state=error` with `msg` = base64 of `exit 3` after the `launch` command, and `state=done` with `msg` = base64 of `exit 0` after the `execute` command; `launch --bare` carries none, observable at the fake host call logs.
+- [ ] Given `launch --cmd 'exit 3'`, when the text sent to the host is inspected, then it writes `state=working:app=tmux-tools` before the command, runs the command as `(<cmd>); rc=$?`, and ends with `; exec $SHELL` on Rex (fake `rex` call log) and tmux (`#{pane_start_command}`); on Orca (fake `orca` call log) the end report is the last part of the text, with no `exec $SHELL`; `launch --bare` carries none, observable at the fake host call logs.
+- [ ] Given `execute 'true'`, when the text sent to the host is inspected, then on tmux, Orca, and Rex it writes the `working` report before the `bash -c` command, the end report after `rc=$?`, no `exec $SHELL`, and the start and end markers unchanged, observable at the fake host call logs.
+- [ ] On Herdr, the `launch` and `execute` text carries the reports or none, as the resolved `[OPEN: herdr-app]` branch decides, observable at the fake `hc` call log.
+- [ ] Given the sent `launch` and `execute` text, when it runs under `/bin/sh`, then `exit 3` writes `state=error:app=tmux-tools` with `msg` = base64 of `exit 3`, and `true` writes `state=done:app=tmux-tools` with `msg` = base64 of `exit 0`, observable in the bytes the text writes.
 - [ ] Given a Rex `launch` block whose command still runs with a quiet screen and whose `working` report is older than the wait, when `wait-idle` runs, then it keeps waiting until the command ends, observable at `wait-idle --format json`.
 - [ ] Given a Rex block whose `done` report is older than the wait, when `send` types a command and `wait-idle` runs, then the old `done` does not end the wait and screen rules decide, observable at `wait-idle --format json` (`completion_source` not `host_state`).
 - [ ] Given a Rex pane whose only status after the send is a wrapper `done`, when `prompt --format json` runs, then `submit` is `accepted` and Turn observation is false, observable at `prompt --format json`.
