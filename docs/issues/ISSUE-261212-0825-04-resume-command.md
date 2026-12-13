@@ -2,7 +2,7 @@
 id: ISSUE-261212-0825-04
 kind: issue
 category: enhancement
-status: needs-triage
+status: ready-for-agent
 brief_contract: agent-brief.v3
 context: tmux-tools
 summary: status and kill JSON report resume_command from Rex program_resume_records, read by kill before it closes the block
@@ -44,8 +44,8 @@ contract:
 
 **Acceptance:**
 - [ ] Given a Rex block whose chosen record has `untrusted_reason: wrapped` and `command: ["claude","--resume","<uuid>"]`, when `status --format json` and then `kill --format json` run, then both report that array, observable at the CLI.
-- [ ] Given a failing `program_resume_records` call, when `kill --format json` runs, then the block is closed, the record deleted, and `resume_command` is `null`; `status --format json` also reports `null` and exits 0, observable at the CLI and `list`.
-- [ ] Given no chosen record, or a tmux, Orca, or Herdr pane, when `status --format json` runs, then `resume_command` is `null`, observable at the CLI.
+- [ ] Given a failing `program_resume_records` call, when `kill --format json` runs, then the block is closed, the record deleted, and the result carries the key `resume_command` with value `null`; `status --format json` also carries the key with value `null` and exits 0, observable at the CLI and `list`.
+- [ ] Given no chosen record, or a tmux, Orca, or Herdr pane, when `status --format json` runs, then the result carries the key `resume_command` with value `null`, observable at the CLI.
 
 **Verification and release:** Default suite passes. The implementer runs `TMUX_TOOLS_LIVE_REX=1`, which kills a Claude pane whose `resume_command` holds `--resume <uuid>`; it gates closure and its result goes in the closing report. Released by ISSUE-261212-0825-05.
 
