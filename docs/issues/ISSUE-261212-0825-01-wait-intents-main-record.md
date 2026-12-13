@@ -2,7 +2,7 @@
 id: ISSUE-261212-0825-01
 kind: issue
 category: enhancement
-status: needs-triage
+status: ready-for-agent
 brief_contract: agent-brief.v3
 context: tmux-tools
 summary: Host-neutral wait intents (--for turn|text, --fallback-until), Rex Host state from the Main record, and status-only Rex polls
@@ -56,7 +56,7 @@ contract:
 - [ ] Given a host with Host state `null`, when `wait-idle --for turn --fallback-until <regex>` runs on a screen that later matches, then it ends with `completion_source: fallback_regex`; on a quiet screen with no match it times out, observable at `wait-idle --format json`.
 - [ ] Given Host state seen once and then `null`, when `wait-idle --for turn` runs, then it keeps waiting until the timeout; given a failing status read, it exits with an error, observable at the CLI exit code and stderr.
 - [ ] Given each P2.5 combination, when `prompt` or `wait-idle` runs, then it exits 1 and `prompt` sends nothing, observable at the CLI and the fake `rex` call log.
-- [ ] Given only a Subagent record updated after the send, when `prompt` runs, then `submit` is `accepted` and Turn observation is false, observable at `prompt --format json`.
+- [ ] Given a Main record unchanged since before the send and a Subagent record in `working` written after the send, when `prompt --format json` runs, then it ends at the timeout with `submit: accepted` and `turn_observed: false`, observable at `prompt --format json`.
 - [ ] Given a stale terminal Main record from before the send, when `prompt --for turn` settles, then it keeps waiting; a Main record `done` after the send ends it without a `working` record seen first, observable at `prompt --format json`.
 - [ ] Given a Rex wait decided by Host state, when it polls, then the fake `rex` sees no `capture` or `size` call before the wait ends and exactly one capture at the end, observable at the fake call log.
 - [ ] Given Host state `null` and no `--fallback-until`, when `wait-idle --for turn` runs, then an `unknown` screen keeps waiting and Readiness ends the wait with `completion_source: surface`; with `--idle-seconds`, a quiet `unknown` screen ends with `screen_idle` and a `busy` screen never ends it, observable at `wait-idle --format json`.
