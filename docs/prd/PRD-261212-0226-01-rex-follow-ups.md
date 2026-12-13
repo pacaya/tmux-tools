@@ -113,9 +113,9 @@ tmux-tools takes Rex Host state from the main record, polls cheaply while Host s
 ### P3 — Block addressing and lookup
 
 1. Every `rex` call that names a block passes `-s <block id>` (PRD-261112-2108-01 P2.3).
-2. A lookup of one block (whether it exists, its session) is `rex block inspect -s <block> <block> --json`, which gives `session_id`. A check of one registered name's Pane record uses this lookup: a `not found` answer makes the record `dead`; any other failure counts as an incomplete listing for that name (PRD-261107-0825-01 P4.5). `rex ls` and `rex block ls` are read only for the `list` listing (PRD-261112-2108-01 P4.3) and the P4.4 ambiguous-create recovery of PRD-261112-2108-01.
+2. A lookup of one block (whether it exists, its session) is `rex block inspect -s <block> <block> --json`, which gives `session_id`. A check of one registered name's Pane record uses this lookup: a `not found` answer makes the record `dead`; any other failure counts as an incomplete listing for that name (PRD-261107-0825-01 P4.5). A block id given as a Target that no session has makes the verb exit 1, in every output format, with stderr that names the block id as not found. `rex ls` and `rex block ls` are read only for the `list` listing (PRD-261112-2108-01 P4.3) and the P4.4 ambiguous-create recovery of PRD-261112-2108-01.
 3. A new block's session falls back to the calling block's session, read with the P3.2 lookup of `REX_BLOCK` (PRD-261112-2108-01 P3.1).
-4. The `api_revision` that `rex block inspect` needs is checked against the floor of PRD-261112-2108-01 P6.5. [OPEN: inspect-revision]
+4. The Rex backend needs `api_revision` 37 or higher for every verb (PRD-261112-2108-01 P6.5). One-block lookups have no listing fallback.
 
 ### P4 — Resume command
 
@@ -161,7 +161,7 @@ None.
 
 ## Verification and release
 
-1. The default suite passes. Fake-`rex` cases: a Subagent record in `working` keeps a wait open after the Main record reports `idle`; the wait ends when the Subagent record clears; a background Subagent record after the send neither confirms a submit nor counts as Turn observation; a poll that Host state decides makes no capture and no `size` call; a block in another session is captured, prompted, and killed through `-s`; `resume_command` from an untrusted chosen record; `kill` with a failing resume read still closes the block; the `launch` and `execute` text sent carries the Status report sequences, and a non-zero exit gives `state=error` with `msg` = base64 of `exit <rc>`; `launch --bare` sends no Status report; a one-block lookup calls `rex block inspect` and no `rex ls` or `rex block ls`, and an inspect `not found` reports the block absent; `status` with a failing resume read reports `resume_command: null`.
+1. The default suite passes. Fake-`rex` cases: a Subagent record in `working` keeps a wait open after the Main record reports `idle`; the wait ends when the Subagent record clears; a background Subagent record after the send neither confirms a submit nor counts as Turn observation; a poll that Host state decides makes no capture and no `size` call; a block in another session is captured, prompted, and killed through `-s`; `resume_command` from an untrusted chosen record; `kill` with a failing resume read still closes the block; the `launch` and `execute` text sent carries the Status report sequences, and a non-zero exit gives `state=error` with `msg` = base64 of `exit <rc>`; `launch --bare` sends no Status report; a one-block lookup calls `rex block inspect` and no `rex ls` or `rex block ls`, and an inspect `not found` for a block id exits 1 in every output format with stderr that names the block id as not found; `api_revision` 36 makes every verb exit 1 with `rex api revision 36 is older than 37` and no `rex` call other than `server status` (`claude-teams` fails open with that reason); `status` with a failing resume read reports `resume_command: null`.
 2. `TMUX_TOOLS_LIVE_REX=1` adds: a Claude pane with a background subagent, where `wait-idle` ends only after the subagent ends; `kill` of a Claude pane reports a `resume_command` that holds `--resume <uuid>`; a `launch` block shows `working`, then `done`, in `program_status`; a pane in another Rex session is captured and killed.
 3. Live checks before release: on Herdr, a `launch` pane reports `working`, then `done` when `hc get` gives `app`, and its launch text carries no Status report otherwise; on Orca, the result is recorded in README (status shown, or ignored without visible text); on tmux, the Status report leaves no visible text in `capture`.
 4. Fake-host cases for P2: the same screen match during `working` ends `--for text` but not `--for turn`; `done` without the text does not end `--for text`; a `null` host with `--fallback-until` ends on the regex and a quiet screen without it times out; Host state followed by `null` keeps the wait; a failed status read errors; each P2.5 combination exits 1 before any send; calls without `--for` behave as before; `completion_source` and `host_state` come from the ending snapshot; an older wrapper `working` keeps a wait and an older `done` does not end it; a wrapper `done` written after the send gives `submit: accepted`, is not a Turn observation, and does not make delivery guaranteed; a spawn with only `REX_BLOCK` set lands in the calling block's session.
@@ -176,10 +176,6 @@ Rollback is reverting the release and the skill commit.
 - The `rex` kill guard and the Rex SessionStart note (repository `claude`, another session).
 
 ## Open Questions
-
-### inspect-revision
-
-Which `api_revision` first serves `rex block inspect --json` with `session_id`? If it is above 12, the maintainer decides whether the PRD-261112-2108-01 P6.5 floor rises or the lookup falls back to the listing below that revision. · contracts/integrations · resolve-by: during-triage · owner: maintainer
 
 ### herdr-app
 
