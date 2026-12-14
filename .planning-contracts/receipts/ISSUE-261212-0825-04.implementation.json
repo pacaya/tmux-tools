@@ -1,0 +1,27 @@
+{
+  "issue": {
+    "revision": "b45d5b0e5f4aff6a84dae3f6c6fd54d34045132c",
+    "sha256": "2e49062a860b4ff3cf4b253342470f61d6e104b1b118a24068a4de5813cb9bdd",
+    "target": "tmux-tools:ISSUE-261212-0825-04"
+  },
+  "receipt_id": "impl-20261214T1045Z",
+  "resolution_mode": "canonical",
+  "schema": "planning-contracts.implementation-receipt.v2",
+  "sources": [
+    {
+      "revision": "21435b3d74becb75d80446ffeee3f7d8b41804f4",
+      "sha256": "70a4f41841d4e42d5dac0a2857b1e8a7ca51d3b1ea5c18c54778e8645d3c4ef3",
+      "target": "tmux-tools:PRD-261212-0226-01#contracts"
+    },
+    {
+      "revision": "21435b3d74becb75d80446ffeee3f7d8b41804f4",
+      "sha256": "be75b42e0d4536ddd90718a2e837ad23940eda634f8118c8f0eb03b33426c6c1",
+      "target": "tmux-tools:PRD-261212-0226-01#p1-definitions"
+    },
+    {
+      "revision": "21435b3d74becb75d80446ffeee3f7d8b41804f4",
+      "sha256": "35f9fbd4bf57210021b9f7f12aa9d503b2bccfc71fe8a17cad38578754cf492f",
+      "target": "tmux-tools:PRD-261212-0226-01#p4-resume"
+    }
+  ]
+}
