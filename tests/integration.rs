@@ -8857,11 +8857,12 @@ fn status_not_in_tmux_output_is_unchanged_and_loads_no_registry() {
     for (format, expected) in [
         ("concise", "not in tmux\n"),
         ("raw", "not in tmux\n"),
-        // ISSUE-261107-0921-02 adds `host` and `host_state`, and PRD-261109-2223-01
-        // P6.3 adds `host_word`; nothing else changes.
+        // ISSUE-261107-0921-02 adds `host` and `host_state`, PRD-261109-2223-01
+        // P6.3 adds `host_word`, and PRD-261212-0226-01 P4 adds `resume_command`;
+        // nothing else changes.
         (
             "json",
-            "{\n  \"host\": \"tmux\",\n  \"in_tmux\": false,\n  \"host_state\": null,\n  \"host_word\": null\n}\n",
+            "{\n  \"host\": \"tmux\",\n  \"in_tmux\": false,\n  \"host_state\": null,\n  \"host_word\": null,\n  \"resume_command\": null\n}\n",
         ),
     ] {
         let out = server.cli_env(&["status", "--format", format], broken.path());
@@ -10279,9 +10280,10 @@ fn retiling_kill_output_is_unchanged_in_every_format() {
 
         let expected = match format {
             "concise" => format!("killed pane={pane} name={name}\n"),
-            // ISSUE-261107-0921-02 adds `host`; nothing else changes.
+            // ISSUE-261107-0921-02 adds `host`, and PRD-261212-0226-01 P4 adds
+            // `resume_command` (`null` on tmux); nothing else changes.
             "json" => format!(
-                "{{\"host\":\"tmux\",\"pane_id\":\"{pane}\",\"name\":\"{name}\",\"agent\":null}}\n"
+                "{{\"host\":\"tmux\",\"pane_id\":\"{pane}\",\"name\":\"{name}\",\"agent\":null,\"resume_command\":null}}\n"
             ),
             _ => format!("{pane}\n"),
         };
@@ -12563,6 +12565,13 @@ fn every_json_object_result_carries_host_and_the_waiting_verbs_host_state() {
     );
     assert_host_tmux(&status, "status");
     assert_host_state_null(&status, "status");
+    // PRD-261212-0226-01 P4.3: tmux reports no Resume command.
+    assert!(
+        status
+            .get("resume_command")
+            .is_some_and(|value| value.is_null()),
+        "status resume_command must be null: {status}"
+    );
 
     let waited = json_of(
         &server,

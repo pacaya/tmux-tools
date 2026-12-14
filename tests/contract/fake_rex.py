@@ -20,7 +20,9 @@ A block is {"block_id", "session_id", "window_id", "label", "argv", "cwd", "line
 "rows", "columns", "alternate", "modes", "records", "sent", "pasted", "keys",
 "on_send", "on_capture", "status_fail"}. `modes` lists the DEC private modes that are on
 (1, 2004, ...). A record is {"state", "updated_at"}, plus `id` for a Subagent record.
-`status_fail` fails every `program_status` call with exit 1. `on_capture` (`records`)
+`status_fail` fails every `program_status` call with exit 1. `resume_records` is the
+answer of `program_resume_records` ({"chosen", "command", "untrusted_reason", ...}), and
+`resume_fail` fails that call with exit 1. `on_capture` (`records`)
 replaces the block's records after the next `capture` answers, and is then cleared.
 
 A server's `create` sets how the next `run` or `split` ends: {"exit": <code>,
@@ -316,6 +318,10 @@ if command == ["block", "call"]:
             server["status_read"] = True
             save(state)
         answer({"records": block.get("records", [])})
+    if method == "program_resume_records":
+        if block.get("resume_fail"):
+            fail("block.program_resume_records request failed", 1)
+        answer({"records": block.get("resume_records", [])})
     fail("unknown method %s" % method, 2)
 
 if command == ["send"]:

@@ -2249,6 +2249,137 @@ fn kill_closes_the_block_and_deletes_the_record() {
     assert!(fake.record(INSTANCE, "gone").is_none());
 }
 
+// --- PRD-261212-0226-01 P4: Resume command -----------------------------------------------
+
+const RESUME_UUID: &str = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
+
+/// P4.1, P4.2: `status` and `kill` report the `command` of the chosen
+/// `program_resume_records` record, also when Rex does not trust it, and `kill` reads it
+/// through `-s <block>` before it closes the block.
+#[test]
+fn status_and_kill_report_the_chosen_resume_command_even_when_untrusted() {
+    let fake = FakeRex::start("rex-resume");
+    let block = prompt_block(
+        &fake,
+        json!({"resume_records": [
+            {"chosen": false, "command": ["claude", "--continue"], "trusted": true},
+            {"chosen": true, "trusted": false, "untrusted_reason": "wrapped",
+             "command": ["claude", "--resume", RESUME_UUID]},
+        ]}),
+    );
+    let expected = json!(["claude", "--resume", RESUME_UUID]);
+    let status = json_payload(
+        &fake.cli(&["status", "--target", "a", "--format", "json"]),
+        "status",
+    );
+    assert_eq!(status["resume_command"], expected, "{status}");
+
+    fake.clear_log();
+    let killed = json_payload(
+        &fake.cli(&["kill", "--target", "a", "--format", "json"]),
+        "kill",
+    );
+    assert_eq!(killed["resume_command"], expected, "{killed}");
+    assert!(fake.block(&block).is_none());
+    let log = fake.log();
+    let read = log
+        .iter()
+        .position(|call| has(call, "program_resume_records"))
+        .unwrap_or_else(|| panic!("no resume read: {log:?}"));
+    assert_eq!(
+        flag_value(&log[read], "-s"),
+        Some(block.as_str()),
+        "{log:?}"
+    );
+    assert_eq!(
+        flag_value(&log[read], "-b"),
+        Some(block.as_str()),
+        "{log:?}"
+    );
+    let close = log
+        .iter()
+        .position(|call| command_words(call).starts_with(&["block".to_owned(), "close".to_owned()]))
+        .unwrap_or_else(|| panic!("no close: {log:?}"));
+    assert!(read < close, "the read must precede the close: {log:?}");
+}
+
+/// P4.1, P4.2: a failing `program_resume_records` read is `resume_command: null`; it
+/// never fails `status` and never stops `kill`, which closes the block and deletes the
+/// record.
+#[test]
+fn a_failing_resume_read_is_null_and_never_stops_status_or_kill() {
+    let fake = FakeRex::start("rex-resume-fail");
+    let block = prompt_block(
+        &fake,
+        json!({"resume_fail": true, "resume_records": [
+            {"chosen": true, "command": ["claude", "--resume", RESUME_UUID]},
+        ]}),
+    );
+    let out = fake.cli(&["status", "--target", "a", "--format", "json"]);
+    assert_eq!(out.status, 0, "{out:?}");
+    let status = json_payload(&out, "status");
+    assert!(
+        status.get("resume_command").is_some_and(Value::is_null),
+        "{status}"
+    );
+
+    let killed = json_payload(
+        &fake.cli(&["kill", "--target", "a", "--format", "json"]),
+        "kill",
+    );
+    assert!(
+        killed.get("resume_command").is_some_and(Value::is_null),
+        "{killed}"
+    );
+    assert!(
+        fake.calls(&["block", "call"])
+            .iter()
+            .any(|call| has(call, "program_resume_records")),
+        "{:?}",
+        fake.log()
+    );
+    assert!(fake.block(&block).is_none());
+    assert!(fake.record(INSTANCE, "a").is_none());
+    let rows = json_payload(&fake.cli(&["list", "--format", "json"]), "list");
+    assert!(
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["name"] != "a"),
+        "{rows}"
+    );
+}
+
+/// P4.1: a block whose `program_resume_records` has no chosen record reports
+/// `resume_command: null`.
+#[test]
+fn no_chosen_resume_record_is_null() {
+    let fake = FakeRex::start("rex-resume-none");
+    let block = prompt_block(
+        &fake,
+        json!({"resume_records": [
+            {"chosen": false, "command": ["claude", "--resume", RESUME_UUID]},
+        ]}),
+    );
+    let status = json_payload(
+        &fake.cli(&["status", "--target", "a", "--format", "json"]),
+        "status",
+    );
+    assert!(
+        status.get("resume_command").is_some_and(Value::is_null),
+        "{status}"
+    );
+    fake.edit_block(&block, |block| block["resume_records"] = json!([]));
+    let status = json_payload(
+        &fake.cli(&["status", "--target", "a", "--format", "json"]),
+        "status empty",
+    );
+    assert!(
+        status.get("resume_command").is_some_and(Value::is_null),
+        "{status}"
+    );
+}
+
 // --- PRD-261212-0226-01 P3: block addressing and lookup ----------------------------------
 
 /// The window of the block in [`SESSION2`] that [`far_block`] adds.
@@ -4644,6 +4775,38 @@ fn rex_live_contract_suite() {
         result["duration_ms"],
         result["host_state"]
     );
+
+    // PRD-261212-0226-01 P4.2: `kill --format json` of the Claude pane reports the
+    // Resume command it read before the close, and it holds `--resume <uuid>`.
+    let killed = json_payload(
+        &run.cli(&["kill", "--target", &claude_name, "--format", "json"]),
+        "kill claude",
+    );
+    let resume: Vec<&str> = killed["resume_command"]
+        .as_array()
+        .unwrap_or_else(|| panic!("kill reports no resume_command: {killed}"))
+        .iter()
+        .map(|word| word.as_str().expect("a string word"))
+        .collect();
+    let uuid = resume
+        .iter()
+        .position(|word| *word == "--resume")
+        .and_then(|at| resume.get(at + 1))
+        .unwrap_or_else(|| panic!("no `--resume <uuid>` in {killed}"));
+    let is_uuid = uuid.len() == 36
+        && uuid.char_indices().all(|(at, c)| match at {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        });
+    assert!(is_uuid, "`--resume {uuid}` is not a uuid: {killed}");
+    assert!(
+        run.all_blocks()
+            .iter()
+            .all(|(_, block)| block["block_id"] != claude.as_str()),
+        "kill closed the Claude block"
+    );
+    run.names.borrow_mut().retain(|name| *name != claude_name);
+    println!("PRD-261212-0226-01 P4 kill of {claude} reports resume_command {resume:?}: ok");
 
     // P8.6: kill every created block, then neither `tmux-tools list` nor the Rex block
     // listing shows one.

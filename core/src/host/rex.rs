@@ -1541,6 +1541,23 @@ impl HostPort for RexHost {
         Ok(Self::main_record(&records).map(|record| record.state.clone()))
     }
 
+    fn resume_command(&self, pane: &str) -> Option<Vec<String>> {
+        // PRD-261212-0226-01 P1, P4.1: the `command` of the record with `chosen: true`,
+        // trusted or not; no chosen record or a failed read is `None`.
+        let answer = self.block_call(pane, "program_resume_records").ok()?;
+        let chosen = answer
+            .get("records")?
+            .as_array()?
+            .iter()
+            .find(|record| record.get("chosen").and_then(Value::as_bool) == Some(true))?;
+        chosen
+            .get("command")?
+            .as_array()?
+            .iter()
+            .map(|word| word.as_str().map(str::to_owned))
+            .collect()
+    }
+
     fn refuses_unguaranteed_multiline(&self) -> bool {
         true
     }

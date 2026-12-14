@@ -862,6 +862,11 @@ fn status_reports_the_hc_status_word_and_its_host_state() {
     assert_eq!(status["host_word"], "working", "{status}");
     assert_eq!(status["host_state"], "working", "{status}");
     assert_eq!(status["window"], "T", "{status}");
+    // PRD-261212-0226-01 P4.3: Herdr reports no Resume command.
+    assert!(
+        status.get("resume_command").is_some_and(Value::is_null),
+        "{status}"
+    );
     assert_eq!(status["pane_id"], pane.as_str(), "{status}");
     for key in [
         "window_index",

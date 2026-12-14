@@ -726,6 +726,14 @@ pub trait HostPort: Sync {
         Ok(None)
     }
 
+    /// The Resume command of `pane` (`status` and `kill` JSON `resume_command`,
+    /// PRD-261212-0226-01 P4): the command that resumes the program in it. `None` when
+    /// the host reports none, has no chosen record, or the read fails; a failed read is
+    /// never an error.
+    fn resume_command(&self, _pane: &str) -> Option<Vec<String>> {
+        None
+    }
+
     /// Whether `prompt` refuses a multi-line prompt whose one-submission delivery is
     /// not guaranteed, whatever the Surface declares (Herdr, PRD-261109-2223-01 P6.6).
     fn refuses_unguaranteed_multiline(&self) -> bool {

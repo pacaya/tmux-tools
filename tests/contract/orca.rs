@@ -643,6 +643,8 @@ const TMUX_STATUS_KEYS: &[&str] = &[
     "host_state",
     // PRD-261109-2223-01 P6.3.
     "host_word",
+    // PRD-261212-0226-01 P4.
+    "resume_command",
 ];
 const TMUX_LIST_ROW_KEYS: &[&str] = &[
     "host",
@@ -870,6 +872,8 @@ fn required_verbs_on_a_shell_pane(run: &Run) {
         Call::default(),
     );
     assert_eq!(keys(&status), sorted(TMUX_STATUS_KEYS), "status keys");
+    // PRD-261212-0226-01 P4.3: Orca reports no Resume command.
+    assert!(status["resume_command"].is_null(), "{status}");
     for key in [
         "window_index",
         "pane",
@@ -2950,6 +2954,26 @@ fn live_run_cleanup_spares_a_pane_opened_meanwhile_by_someone_else() {
         open[0].1, "c-shell",
         "the unrelated pane survives: {open:?}"
     );
+}
+
+/// PRD-261212-0226-01 P4.3: `status --format json` on an Orca pane carries
+/// `resume_command: null`.
+#[test]
+fn status_json_on_orca_reports_a_null_resume_command() {
+    let fake = FakeCli::start("resume");
+    let run = fake.run();
+    let name = run.n("c-resume");
+    run.launch_with(&name, Call::default());
+    let status = run.json(
+        &["status", "--target", name.as_str(), "--format", "json"],
+        Call::default(),
+    );
+    assert_eq!(status["host"], "orca", "{status}");
+    assert!(
+        status.get("resume_command").is_some_and(Value::is_null),
+        "{status}"
+    );
+    run.close_created();
 }
 
 /// P10.4: a pane that opens only after its creation timed out ambiguously still
