@@ -24,6 +24,10 @@ A block is {"block_id", "session_id", "window_id", "label", "argv", "cwd", "line
 answer of `program_resume_records` ({"chosen", "command", "untrusted_reason", ...}), and
 `resume_fail` fails that call with exit 1. `on_capture` (`records`)
 replaces the block's records after the next `capture` answers, and is then cleared.
+`status_seq` is a list of record lists that replays a read sequence: each
+`program_status` read takes the first list (a record without `updated_at` is stamped
+now) as the block's records, before it answers; when the list is empty, the records stay.
+An entry {"sleep": <seconds>, "records": [...]} first sleeps that long (a slow read).
 
 A server's `create` sets how the next `run` or `split` ends: {"exit": <code>,
 "make": <bool>, "garbage": <bool>}; the default makes the block and answers its JSON.
@@ -32,7 +36,8 @@ A server's `create` sets how the next `run` or `split` ends: {"exit": <code>,
 the block's `lines`. `send-key enter` then applies the block's `on_send` (set by a
 test): `records` adds records stamped now (a string is a Main record's state, an
 object a record with its own fields), `append` adds lines, `rewrite` replaces all
-lines, `drop` removes that many oldest lines, `rows`, `columns`, `alternate` set them.
+lines, `drop` removes that many oldest lines, `rows`, `columns`, `alternate` set them,
+and `status_seq` sets the block's `status_seq`.
 
 `block rename BLOCK -- LABEL` sets the block's `label`; any other argument shape is a
 usage error (exit 2). A server's `rename_gone` removes the block first, so the rename
@@ -314,6 +319,14 @@ if command == ["block", "call"]:
     if method == "program_status":
         if block.get("status_fail"):
             fail("block.program_status request failed", 1)
+        if block.get("status_seq"):
+            stamp = now_rfc3339()
+            records = block["status_seq"].pop(0)
+            if isinstance(records, dict):
+                time.sleep(records.get("sleep", 0))
+                records = records.get("records", [])
+            block["records"] = [dict({"updated_at": stamp}, **record) for record in records]
+            save(state)
         if server.get("on_block_ls") and not server.get("status_read"):
             server["status_read"] = True
             save(state)
@@ -346,7 +359,7 @@ if command == ["send-key"]:
             block["lines"] = list(effect["rewrite"])
         block["lines"].extend(effect.get("append", []))
         block["lines"] = block["lines"][effect.get("drop", 0):]
-        for key in ("rows", "columns", "alternate"):
+        for key in ("rows", "columns", "alternate", "status_seq"):
             if key in effect:
                 block[key] = effect[key]
         block["on_send"] = {}

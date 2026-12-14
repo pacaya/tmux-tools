@@ -37,8 +37,10 @@ pub struct IdleConfig {
     pub idle_on_unknown: bool,
     /// On a host with `native_state` (P6.2), when neither `--until` nor `--idle-seconds`
     /// was given: Host state decides first. `working` keeps the wait going; `idle`,
-    /// `done` or `blocked` ends it; any Host state other than `null` suppresses Readiness
-    /// and Idle detection. `None`: Host state is not read.
+    /// `done` or `blocked` ends it once it passes the Host state hold
+    /// (PRD-261212-0226-01 P1), whose length is [`IdleConfig::ready_stable_seconds`]; any
+    /// Host state other than `null` suppresses Readiness and Idle detection. `None`: Host
+    /// state is not read.
     pub host_state: Option<HostStateGate>,
     /// On a host with `native_state`, when `--until` is given and `--idle-seconds` is
     /// not: only the `--until` match or the timeout ends the wait (P6.2).
@@ -254,6 +256,7 @@ pub fn wait_for_idle(pane_id: &str, cfg: &IdleConfig) -> Result<IdleOutcome> {
     let mut ready_debounce = MatchDebounce::default();
     let mut until_debounce = MatchDebounce::default();
     let mut fallback_debounce = MatchDebounce::default();
+    let mut hold = HostStateHold::default();
 
     loop {
         // A host whose polls stay full reads the screen first, as before; on a host with
@@ -290,6 +293,25 @@ pub fn wait_for_idle(pane_id: &str, cfg: &IdleConfig) -> Result<IdleOutcome> {
                 (reading, _) => gate_verdict(gate, reading),
             },
             None => GateVerdict::Undecided,
+        };
+        // PRD-261212-0226-01 P1: a terminal Host state ends the wait only when it passes
+        // the Host state hold; until then the wait keeps polling.
+        let verdict = match (verdict, reading) {
+            (GateVerdict::End, Some(reading)) => {
+                // An expired timeout takes precedence over a hold that passes on the
+                // same poll: the wait then reports `timeout` (PRD-261212-0226-01 P1).
+                if hold.observe(reading.began_ms, Instant::now(), cfg.ready_stable_seconds)
+                    && start.elapsed() < cfg.timeout
+                {
+                    GateVerdict::End
+                } else {
+                    GateVerdict::Wait
+                }
+            }
+            (verdict, _) => {
+                hold.reset();
+                verdict
+            }
         };
 
         let end = |reason: IdleReason,
@@ -571,6 +593,35 @@ fn ready_matches(stripped: &str, ready: &Option<Regex>, ready_scan_lines: usize)
             .iter()
             .any(|line| regex.is_match(line))
     })
+}
+
+/// The Host state hold (PRD-261212-0226-01 P1): how long the reads of this wait have
+/// given a terminal Host state with the same start time. The hold's time counts from the
+/// wait's first such read, never from the start time itself.
+#[derive(Default)]
+struct HostStateHold {
+    /// The read that started the current hold, and the start time it gave.
+    since: Option<(Instant, Option<u64>)>,
+}
+
+impl HostStateHold {
+    /// Records one terminal read whose state began at `began_ms`, and returns whether the
+    /// hold has now lasted `stable_seconds`. A different start time starts it again.
+    fn observe(&mut self, began_ms: Option<u64>, now: Instant, stable_seconds: f64) -> bool {
+        let since = match self.since {
+            Some((since, began)) if began == began_ms => since,
+            _ => {
+                self.since = Some((now, began_ms));
+                now
+            }
+        };
+        (now - since).as_secs_f64() >= stable_seconds
+    }
+
+    /// Any read that is not terminal (or does not end the wait) starts the hold again.
+    fn reset(&mut self) {
+        self.since = None;
+    }
 }
 
 /// Tracks how long a match (a `ready_regex` or `--until` pattern) has held continuously

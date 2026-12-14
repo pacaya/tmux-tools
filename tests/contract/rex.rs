@@ -2127,6 +2127,256 @@ fn the_result_reports_the_host_state_that_ended_the_wait() {
     assert_eq!(result["host_state"], "done", "{result}");
 }
 
+
+// --- PRD-261212-0226-01 P1: Host state hold -------------------------------------------
+
+/// The `program_status` reads that replay a background subagent's own background-job
+/// end (PRD-261212-0226-01 Verification 4): Main `working` with a Subagent record
+/// `working`; one read of only Main `done`; Main and Subagent `working`; then Main
+/// `done`, which stays.
+fn background_job_end_reads() -> Value {
+    json!([
+        [{"state": "working"}, {"id": "s1", "state": "working"}],
+        [{"state": "done"}],
+        [{"state": "working"}, {"id": "s1", "state": "working"}],
+        [{"state": "done"}],
+    ])
+}
+
+fn status_reads(fake: &FakeRex) -> usize {
+    fake.calls(&["block", "call"])
+        .iter()
+        .filter(|call| has(call, "program_status"))
+        .count()
+}
+
+/// Check that a wait over [`background_job_end_reads`] ended on the held final `done`:
+/// every replayed read was made, and at least one more read held it.
+fn assert_ended_on_the_held_final_done(fake: &FakeRex, result: &Value, replayed_from: usize) {
+    assert_eq!(result["completion_source"], "host_state", "{result}");
+    assert_eq!(result["host_state"], "done", "{result}");
+    let reads = status_reads(fake);
+    assert!(reads >= replayed_from + 5, "{reads} reads: {:?}", fake.log());
+}
+
+/// Acceptance (P1, P2.3): the one short Main `done` at a background job's end does not
+/// end `wait-idle --for turn`; the held final `done` does.
+#[test]
+fn wait_for_turn_ends_only_on_the_held_done_after_a_background_job_end() {
+    let fake = FakeRex::start("rex-hold-turn");
+    prompt_block(&fake, json!({"status_seq": background_job_end_reads()}));
+    fake.clear_log();
+    let result = wait_idle(
+        &fake,
+        &["--for", "turn", "--ready-stable-seconds", "1", "--timeout", "30"],
+    );
+    assert_ended_on_the_held_final_done(&fake, &result, 0);
+}
+
+/// Acceptance (P1, PRD-261107-0825-01 P6.2): the same reads do not end a wait without
+/// `--for` before the held final `done`.
+#[test]
+fn wait_without_for_ends_only_on_the_held_done_after_a_background_job_end() {
+    let fake = FakeRex::start("rex-hold-plain");
+    prompt_block(&fake, json!({"status_seq": background_job_end_reads()}));
+    fake.clear_log();
+    let result = wait_idle(&fake, &["--ready-stable-seconds", "1", "--timeout", "30"]);
+    assert_ended_on_the_held_final_done(&fake, &result, 0);
+}
+
+/// Acceptance (P1, PRD-261112-2108-01 P6.8): after a send, the same reads end the
+/// `prompt` settle only on the held final `done`.
+#[test]
+fn prompt_settle_ends_only_on_the_held_done_after_a_background_job_end() {
+    let fake = FakeRex::start("rex-hold-prompt");
+    prompt_block(
+        &fake,
+        json!({
+            "records": [{"state": "idle", "updated_at": OLD}],
+            "on_send": {"status_seq": background_job_end_reads()},
+        }),
+    );
+    fake.clear_log();
+    let result = json_payload(
+        &fake.cli(&[
+            "prompt",
+            "--target",
+            "a",
+            "--ready-stable-seconds",
+            "1",
+            "--timeout",
+            "30",
+            "--format",
+            "json",
+            "hello",
+        ]),
+        "prompt hold",
+    );
+    // One read precedes the send.
+    assert_ended_on_the_held_final_done(&fake, &result, 1);
+}
+
+/// Acceptance (P1): a held Main `done` whose `updated_at` is long before the wait
+/// starts ends the wait only after the stable time, counted from the wait's first read.
+#[test]
+fn a_held_done_ends_the_wait_after_the_stable_time_and_not_before() {
+    let fake = FakeRex::start("rex-hold-time");
+    prompt_block(
+        &fake,
+        json!({"records": [{"state": "done", "updated_at": OLD}]}),
+    );
+    let result = wait_idle(
+        &fake,
+        &["--for", "turn", "--ready-stable-seconds", "1", "--timeout", "30"],
+    );
+    assert_eq!(result["completion_source"], "host_state", "{result}");
+    assert_eq!(result["host_state"], "done", "{result}");
+    let duration = result["duration_ms"].as_u64().unwrap();
+    assert!((1_000..10_000).contains(&duration), "{result}");
+}
+
+/// Acceptance (P1): a Main record that stays `done` but whose `updated_at` changes
+/// during the hold starts the hold again from the change.
+#[test]
+fn a_changed_updated_at_during_the_hold_starts_it_again() {
+    let fake = FakeRex::start("rex-hold-restart");
+    let first = json!([{"state": "done", "updated_at": "2020-01-01T00:00:01Z"}]);
+    // Four reads of the first record, well inside the 3 s stable time, then the changed
+    // record stays from the fifth read, at least four poll intervals (1 s) in. The hold
+    // starts again there, so the wait lasts at least 4 s; a hold counted from the first
+    // read would end near 3 s.
+    prompt_block(
+        &fake,
+        json!({"status_seq": [
+            first, first, first, first,
+            [{"state": "done", "updated_at": "2020-01-01T00:00:02Z"}],
+        ]}),
+    );
+    let result = wait_idle(
+        &fake,
+        &["--for", "turn", "--ready-stable-seconds", "3", "--timeout", "30"],
+    );
+    assert_eq!(result["completion_source"], "host_state", "{result}");
+    let duration = result["duration_ms"].as_u64().unwrap();
+    assert!(duration >= 3_750, "{result}");
+}
+
+/// Acceptance (P1, P2.3): a held Main `blocked` ends `--for turn` with `blocked`, after
+/// the stable time.
+#[test]
+fn a_held_blocked_ends_the_turn_wait_with_blocked() {
+    let fake = FakeRex::start("rex-hold-blocked");
+    prompt_block(
+        &fake,
+        json!({"records": [{"state": "blocked", "updated_at": OLD}]}),
+    );
+    let result = wait_idle(
+        &fake,
+        &["--for", "turn", "--ready-stable-seconds", "1.5", "--timeout", "30"],
+    );
+    assert_eq!(result["completion_source"], "host_state", "{result}");
+    assert_eq!(result["host_state"], "blocked", "{result}");
+    assert!(result["duration_ms"].as_u64().unwrap() >= 1_500, "{result}");
+}
+
+/// Acceptance (P1): a timeout that expires during the hold reports a timeout.
+#[test]
+fn a_timeout_during_the_hold_reports_a_timeout() {
+    let fake = FakeRex::start("rex-hold-timeout");
+    prompt_block(
+        &fake,
+        json!({"records": [{"state": "done", "updated_at": OLD}]}),
+    );
+    let result = wait_idle(
+        &fake,
+        &["--for", "turn", "--ready-stable-seconds", "5", "--timeout", "1"],
+    );
+    assert_eq!(result["completion_source"], "timeout", "{result}");
+    assert_eq!(result["reason"], "timed_out", "{result}");
+}
+
+/// Acceptance (P1): a timeout that expires before the poll that passes the hold wins;
+/// the wait reports a timeout, not a Host state end. The second read is slow, so the
+/// poll that passes the 1 s hold is the first poll after the 0.5 s timeout.
+#[test]
+fn a_timeout_that_expires_before_the_hold_passes_reports_a_timeout() {
+    let fake = FakeRex::start("rex-hold-timeout-race");
+    prompt_block(
+        &fake,
+        json!({"status_seq": [
+            [{"state": "done", "updated_at": OLD}],
+            {"sleep": 1.2, "records": [{"state": "done", "updated_at": OLD}]},
+        ]}),
+    );
+    let result = wait_idle(
+        &fake,
+        &["--for", "turn", "--ready-stable-seconds", "1", "--timeout", "0.5"],
+    );
+    assert_eq!(result["completion_source"], "timeout", "{result}");
+    assert_eq!(result["reason"], "timed_out", "{result}");
+}
+
+/// Acceptance (P1): `--ready-stable-seconds 0` ends on the first terminal read.
+#[test]
+fn a_zero_stable_time_ends_on_the_first_terminal_read() {
+    let fake = FakeRex::start("rex-hold-zero");
+    prompt_block(
+        &fake,
+        json!({"status_seq": [
+            [{"state": "done", "updated_at": OLD}],
+            [{"state": "working", "updated_at": OLD}],
+        ]}),
+    );
+    fake.clear_log();
+    let result = wait_idle(
+        &fake,
+        &["--for", "turn", "--ready-stable-seconds", "0", "--timeout", "5"],
+    );
+    assert_eq!(result["completion_source"], "host_state", "{result}");
+    assert_eq!(result["host_state"], "done", "{result}");
+    assert_eq!(status_reads(&fake), 1, "{:?}", fake.log());
+}
+
+/// Acceptance (P1, P2.7): the polls of the hold read only `program_status`; no capture
+/// and no `size` call is made before the wait ends, and one capture gives
+/// `final_capture`.
+#[test]
+fn the_hold_polls_read_only_program_status() {
+    let fake = FakeRex::start("rex-hold-status-only");
+    prompt_block(
+        &fake,
+        json!({"lines": ["S1"], "records": [{"state": "done", "updated_at": OLD}]}),
+    );
+    fake.clear_log();
+    let result = wait_idle(
+        &fake,
+        &["--for", "turn", "--ready-stable-seconds", "1", "--timeout", "30"],
+    );
+    assert_eq!(result["completion_source"], "host_state", "{result}");
+    let log = fake.log();
+    let is = |call: &Vec<String>, method: &str| {
+        command_words(call) == ["block", "call"] && has(call, method)
+    };
+    let last_status = log
+        .iter()
+        .rposition(|call| is(call, "program_status"))
+        .expect("a program_status read");
+    // The first read starts the hold; at least two more hold it for 1 s.
+    let statuses = log.iter().filter(|call| is(call, "program_status")).count();
+    assert!(statuses >= 3, "{log:?}");
+    assert!(
+        log[..last_status]
+            .iter()
+            .all(|call| !is(call, "size") && command_words(call) != ["capture"]),
+        "{log:?}"
+    );
+    let captures = log
+        .iter()
+        .filter(|call| command_words(call) == ["capture"])
+        .count();
+    assert_eq!(captures, 1, "{log:?}");
+}
+
 /// `agents.toml` for an agent `ttsurf` whose surface `s` is ready on `READY` and busy
 /// on `BUSY`, and a Pane record `a` for it.
 fn surface_block(fake: &FakeRex, lines: &[&str]) -> String {
@@ -4775,6 +5025,147 @@ fn rex_live_contract_suite() {
         result["duration_ms"],
         result["host_state"]
     );
+
+    // PRD-261212-0226-01 P1 and Verification 2: in each of 10 new turns, a background
+    // subagent waits on its own background shell job. `wait-idle --for turn` ends only
+    // after the subagent ends: no `program_status` read during the stable time after the
+    // wait shows a Subagent record in `working`.
+    let subagent_working = |records: &Value| {
+        records["records"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|record| !record["id"].is_null() && record["state"] == "working")
+    };
+    // Reads `program_status` every 300 ms until stopped, and counts the reads that
+    // show a Subagent record in `working`: the evidence that the subagent ran.
+    let watch_subagent = || {
+        let rex = run.rex.clone();
+        let claude = claude.clone();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = stop.clone();
+        let handle = std::thread::spawn(move || {
+            let mut working_reads = 0_usize;
+            while !flag.load(std::sync::atomic::Ordering::SeqCst) {
+                let out = Command::new(&rex)
+                    .args([
+                        "--autostart=false",
+                        "block",
+                        "call",
+                        "-b",
+                        &claude,
+                        "program_status",
+                    ])
+                    .stdin(Stdio::null())
+                    .output();
+                if let Ok(out) = out {
+                    let value: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+                    if subagent_working(&value) {
+                        working_reads += 1;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            working_reads
+        });
+        (stop, handle)
+    };
+    let runs = 10;
+    let mut failures = Vec::new();
+    for attempt in 1..=runs {
+        let addend = 314_159_u64 + attempt;
+        let launched = (seed + addend).to_string();
+        let prompt = format!(
+            "Use the Agent tool with run_in_background set to true to start one subagent \
+             whose only task is: start the Bash command `sleep 20` with run_in_background \
+             set to true, then wait until that background shell job has finished, then \
+             reply OK. Do not wait for the subagent. After you start it, reply with only \
+             the decimal sum of {seed} and {addend}."
+        );
+        // The watcher runs from before the turn is sent until the wait ends.
+        let watcher = watch_subagent();
+        let setup = json_payload(
+            &run.cli(&[
+                "prompt",
+                "--target",
+                &claude_name,
+                "--for",
+                "text",
+                "--until",
+                &launched,
+                "--ready-stable-seconds",
+                "0",
+                "--timeout",
+                "180",
+                "--format",
+                "json",
+                &prompt,
+            ]),
+            "prompt claude background shell job",
+        );
+        // A run whose setup did not complete (a timeout, or any end other than the
+        // `--until` text) does not count.
+        if setup["completion_source"] != "text" {
+            watcher.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = watcher.1.join();
+            println!("P1 run {attempt}/{runs}: setup did not complete: {setup}: FAILED");
+            failures.push(format!("run {attempt}: setup did not complete: {setup}"));
+            continue;
+        }
+        let result = json_payload(
+            &run.cli(&[
+                "wait-idle",
+                "--target",
+                &claude_name,
+                "--for",
+                "turn",
+                "--timeout",
+                "300",
+                "--format",
+                "json",
+            ]),
+            "wait-idle --for turn background shell job",
+        );
+        watcher.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        let working_before = watcher.1.join().unwrap();
+        // Read `program_status` for the stable time (the 2 s default) after the wait.
+        let after = Instant::now();
+        let mut working_after = Vec::new();
+        while after.elapsed() < Duration::from_secs(2) {
+            let records = run.rex_json(&["block", "call", "-b", &claude, "program_status"]);
+            if subagent_working(&records) {
+                working_after.push(records);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        // A run counts only when a Subagent record was seen `working` before the wait
+        // ended, and none is `working` after it.
+        let ok = result["completion_source"] == "host_state"
+            && working_before > 0
+            && working_after.is_empty();
+        println!(
+            "P1 run {attempt}/{runs}: wait-idle --for turn ended after {} ms, \
+             completion_source {}, host_state {}, Subagent `working` reads before the \
+             wait ended: {}, after the wait: {}: {}",
+            result["duration_ms"],
+            result["completion_source"],
+            result["host_state"],
+            working_before,
+            working_after.len(),
+            if ok { "ok" } else { "FAILED" }
+        );
+        if !ok {
+            failures.push(format!(
+                "run {attempt}: {result} working_before {working_before} {working_after:?}"
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "P1 Host state hold: {} of {runs} runs passed: {failures:?}",
+        runs as usize - failures.len()
+    );
+    println!("P1 Host state hold: {runs} of {runs} runs passed: ok");
 
     // PRD-261212-0226-01 P4.2: `kill --format json` of the Claude pane reports the
     // Resume command it read before the close, and it holds `--resume <uuid>`.
