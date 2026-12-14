@@ -315,7 +315,7 @@ impl Drop for FakeRex {
 /// A fake server reached at `addresses` with one session.
 fn server(addresses: &[&str], instance: &str) -> Value {
     json!({
-        "addresses": addresses, "instance_id": instance, "api_revision": 13,
+        "addresses": addresses, "instance_id": instance, "api_revision": 37,
         "sessions": [{"session_id": SESSION, "label": "main"}], "blocks": [],
     })
 }
@@ -538,8 +538,9 @@ fn launch_split_v_splits_below_the_calling_block_with_a_128_character_label() {
 
 /// P3.1–P3.2: no `--split` (and `--split window`) runs `rex run -s <session>`; the
 /// session is the `--target` block's, else `REX_SESSION`, else
-/// `TMUX_TOOLS_REX_SESSION`; with none the spawn exits 1 naming both and creates
-/// nothing. P3.3: a split with no target and no `REX_BLOCK` exits 1 naming it.
+/// `TMUX_TOOLS_REX_SESSION`, else the calling block's; with none the spawn exits 1
+/// naming all three and creates nothing. P3.3: a split with no target and no
+/// `REX_BLOCK` exits 1 naming it.
 #[test]
 fn a_new_window_goes_to_the_target_session_else_the_environment() {
     let fake = FakeRex::start("rex-session");
@@ -585,15 +586,13 @@ fn a_new_window_goes_to_the_target_session_else_the_environment() {
     fake.clear_log();
     let out = fake.cli_with(
         &["launch", "--name", "w4", "--cmd", "true"],
-        &[],
-        &["REX_SESSION"],
+        &[("TMUX_TOOLS_HOST", "rex")],
+        &["REX_SESSION", "REX_BLOCK"],
     );
     assert_eq!(out.status, 1, "{out:?}");
-    assert!(
-        out.stderr.contains("REX_SESSION") && out.stderr.contains("TMUX_TOOLS_REX_SESSION"),
-        "{}",
-        out.stderr
-    );
+    for name in ["REX_SESSION", "TMUX_TOOLS_REX_SESSION", "REX_BLOCK"] {
+        assert!(out.stderr.contains(name), "{name}: {}", out.stderr);
+    }
     assert!(fake.creates().is_empty(), "{:?}", fake.log());
     assert!(fake.record(INSTANCE, "w4").is_none());
 
@@ -878,13 +877,6 @@ fn list_reports_live_dead_and_unknown_records() {
         .unwrap();
     assert_eq!(lost["status"], "unknown", "{lost}");
     assert!(fake.record(INSTANCE, "lost").is_some(), "the record stays");
-    let out = fake.cli(&["capture", "--target", "lost"]);
-    assert_eq!(out.status, 1, "{out:?}");
-    assert!(
-        out.stderr.contains("pane list incomplete: lost"),
-        "{}",
-        out.stderr
-    );
 }
 
 /// A second session holding one block registered as `b`; the first holds `a`.
@@ -938,9 +930,9 @@ const TIMEOUT_ONLY: &str = "TMUX_TOOLS_TEST_REX_TIMEOUT_ONLY";
 const NO_TIMEOUT: (&str, &str) = (TIMEOUT_ONLY, "no call times out");
 
 /// Acceptance (P4.3): a `rex ls --json` that times out or answers output that does not
-/// parse makes the listing incomplete: records stay, rows are `unknown`, `list
-/// incomplete: rex` is printed, and a verb on a name fails with `pane list incomplete:
-/// <name>`.
+/// parse makes the listing incomplete: records stay, rows are `unknown`, and `list
+/// incomplete: rex` is printed. A verb on a name does not read the listing
+/// (PRD-261212-0226-01 P3.2), so it still resolves.
 #[test]
 fn a_timed_out_or_unparseable_rex_ls_makes_the_listing_incomplete() {
     for (case, change, timeout) in [
@@ -956,19 +948,15 @@ fn a_timed_out_or_unparseable_rex_ls_makes_the_listing_incomplete() {
             }
         });
         assert_incomplete_list(&fake, &env, &[("a", "unknown"), ("b", "unknown")]);
-        let out = fake.cli_with_backstop(&["capture", "--target", "a"], &env);
-        assert_eq!(out.status, 1, "{case}: {out:?}");
-        assert!(
-            out.stderr.contains("pane list incomplete: a"),
-            "{case}: {}",
-            out.stderr
-        );
+        fake.cli_with_backstop(&["capture", "--target", "a"], &env)
+            .assert_success("a name resolves without the listing");
     }
 }
 
 /// Acceptance (P4.3): a `rex block ls -s <session> --json` that times out or answers
 /// output that does not parse makes the listing incomplete; the other session's blocks
-/// stay listed, so only that session's record is `unknown` and fails by name.
+/// stay listed, so only that session's record is `unknown`. A verb on either name does
+/// not read the listing (PRD-261212-0226-01 P3.2), so both resolve.
 #[test]
 fn a_timed_out_or_unparseable_block_ls_keeps_the_other_sessions() {
     let timed_out = format!("block ls -s {SESSION2}");
@@ -981,15 +969,10 @@ fn a_timed_out_or_unparseable_block_ls_keeps_the_other_sessions() {
         two_session_records(&fake);
         fake.edit_server(INSTANCE, |server| server[key] = json!([SESSION2]));
         assert_incomplete_list(&fake, &env, &[("a", "running"), ("b", "unknown")]);
-        let out = fake.cli_with_backstop(&["capture", "--target", "b"], &env);
-        assert_eq!(out.status, 1, "{case}: {out:?}");
-        assert!(
-            out.stderr.contains("pane list incomplete: b"),
-            "{case}: {}",
-            out.stderr
-        );
-        fake.cli_with_backstop(&["capture", "--target", "a"], &env)
-            .assert_success("a listed name still resolves");
+        for name in ["a", "b"] {
+            fake.cli_with_backstop(&["capture", "--target", name], &env)
+                .assert_success("a name resolves without the listing");
+        }
     }
 }
 
@@ -1027,6 +1010,46 @@ fn an_ambiguous_create_adopts_the_one_block_with_the_label() {
         .assert_success("output that does not parse");
     assert!(fake.record(INSTANCE, "g").unwrap()["handle"].is_string());
     assert_eq!(fake.creates().len(), 1);
+}
+
+/// Acceptance (P4.4, PRD-261212-0226-01 P3): an ambiguous split lands in the anchor
+/// block's session, so its recovery lists that session, also when `REX_SESSION` names
+/// another one; the record gains the new block.
+#[test]
+fn an_ambiguous_split_recovers_in_the_anchor_session() {
+    let fake = FakeRex::start("rex-adopt-split");
+    fake.edit_server(INSTANCE, |server| {
+        server["sessions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"session_id": SESSION2, "label": "second"}));
+        server["create"] = json!({"exit": 0, "make": true, "garbage": true});
+    });
+    fake.cli_with(
+        &["launch", "--split", "v", "--name", "sp", "--cmd", "true"],
+        &[("REX_SESSION", SESSION2)],
+        &[],
+    )
+    .assert_success("an ambiguous split");
+    assert_eq!(fake.creates().len(), 1, "creation is never repeated");
+    let made = fake.state()["servers"][0]["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|block| block["label"] == "sp")
+        .unwrap()
+        .clone();
+    assert_eq!(made["session_id"], SESSION, "{made}");
+    assert_eq!(
+        fake.record(INSTANCE, "sp").unwrap()["handle"],
+        made["block_id"]
+    );
+    let listed: Vec<_> = fake
+        .calls(&["block", "ls"])
+        .iter()
+        .map(|call| flag_value(call, "-s").map(str::to_owned))
+        .collect();
+    assert_eq!(listed, [Some(SESSION.to_owned())], "{:?}", fake.log());
 }
 
 /// Acceptance (P4.4): an ambiguous create is not adopted, and exits 1 with `spawn
@@ -1560,28 +1583,43 @@ fn a_record_after_the_send_is_a_turn_observation_without_working() {
     );
 }
 
-/// Acceptance (P6.5): with `api_revision` 11, `prompt` exits 1 with `rex api revision
-/// 11 is older than 12` and sends no paste and no key; 12 works.
+/// Acceptance (PRD-261112-2108-01 P6.5): with `api_revision` 36, `list`, `capture`,
+/// and `prompt` exit 1 with `rex api revision 36 is older than 37`, and no `rex` call
+/// other than `rex server status` runs; with 37 the verbs proceed.
 #[test]
-fn an_old_api_revision_refuses_the_prompt_before_any_transmission() {
+fn an_api_revision_below_37_ends_every_verb_after_server_status() {
     let fake = FakeRex::start("rex-revision");
     prompt_block(&fake, json!({"on_send": {"records": ["done"]}}));
-    fake.edit_server(INSTANCE, |server| server["api_revision"] = json!(11));
-    let out = fake.cli(&["prompt", "--target", "a", "--timeout", "1", "hello"]);
-    assert_eq!(out.status, 1, "{out:?}");
-    assert!(
-        out.stderr.contains("rex api revision 11 is older than 12"),
-        "{}",
-        out.stderr
-    );
-    assert!(fake.calls(&["api"]).is_empty(), "{:?}", fake.log());
-    assert!(fake.calls(&["send-key"]).is_empty(), "{:?}", fake.log());
-    assert!(fake.calls(&["send"]).is_empty(), "{:?}", fake.log());
-    // Other verbs keep working.
-    fake.cli(&["capture", "--target", "a"])
-        .assert_success("capture on revision 11");
+    fake.edit_server(INSTANCE, |server| server["api_revision"] = json!(36));
+    for args in [
+        vec!["list", "--format", "json"],
+        vec!["capture", "--target", "a"],
+        vec!["prompt", "--target", "a", "--timeout", "1", "hello"],
+    ] {
+        fake.clear_log();
+        let out = fake.cli(&args);
+        assert_eq!(out.status, 1, "{args:?}: {out:?}");
+        assert!(
+            out.stderr.contains("rex api revision 36 is older than 37"),
+            "{args:?}: {}",
+            out.stderr
+        );
+        let log = fake.log();
+        assert!(!log.is_empty(), "{args:?}");
+        for call in &log {
+            assert_eq!(
+                command_words(call),
+                ["server", "status"],
+                "{args:?}: {log:?}"
+            );
+        }
+    }
 
-    fake.edit_server(INSTANCE, |server| server["api_revision"] = json!(12));
+    fake.edit_server(INSTANCE, |server| server["api_revision"] = json!(37));
+    fake.cli(&["list", "--format", "json"])
+        .assert_success("list on revision 37");
+    fake.cli(&["capture", "--target", "a"])
+        .assert_success("capture on revision 37");
     let result = prompt(&fake, "5", "hello");
     assert_eq!(result["submit"], "confirmed", "{result}");
 }
@@ -2211,6 +2249,206 @@ fn kill_closes_the_block_and_deletes_the_record() {
     assert!(fake.record(INSTANCE, "gone").is_none());
 }
 
+// --- PRD-261212-0226-01 P3: block addressing and lookup ----------------------------------
+
+/// The window of the block in [`SESSION2`] that [`far_block`] adds.
+const WINDOW2: &str = "window:00000000-0000-4000-8000-0000000000dd";
+
+/// A block registered as `far` in [`SESSION2`], a session other than the caller's.
+fn far_block(fake: &FakeRex) -> String {
+    fake.edit_server(INSTANCE, |server| {
+        server["sessions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"session_id": SESSION2, "label": "second"}))
+    });
+    let far = fake.add_block(
+        INSTANCE,
+        json!({
+            "session_id": SESSION2, "window_id": WINDOW2, "lines": ["F1", "F2"],
+            "modes": [2004], "on_send": {"records": ["done"]},
+        }),
+    );
+    fake.write_record(INSTANCE, "unset", "far", Some(&far));
+    far
+}
+
+/// Acceptance (P3.1): a registered block in a session other than the caller's is
+/// reached by name: `capture`, `status --format json` (with its session and window),
+/// and `prompt` act on it, and `kill` closes it and deletes its record. Every call that
+/// names the block passes `-s <block id>`.
+#[test]
+fn a_registered_block_in_another_session_is_reached_by_name() {
+    let fake = FakeRex::start("rex-far");
+    let far = far_block(&fake);
+
+    let out = fake.cli(&["capture", "--target", "far", "--all"]);
+    out.assert_success("capture far");
+    assert_eq!(out.stdout, "F1\nF2", "{out:?}");
+
+    let status = json_payload(
+        &fake.cli(&["status", "--target", "far", "--format", "json"]),
+        "status far",
+    );
+    assert_eq!(status["pane_id"], far.as_str(), "{status}");
+    assert_eq!(status["session"], SESSION2, "{status}");
+    assert_eq!(status["window"], WINDOW2, "{status}");
+
+    let result = json_payload(
+        &fake.cli(&[
+            "prompt",
+            "--target",
+            "far",
+            "--timeout",
+            "5",
+            "--format",
+            "json",
+            "hello",
+        ]),
+        "prompt far",
+    );
+    assert_eq!(result["submit"], "confirmed", "{result}");
+    assert_eq!(fake.block(&far).unwrap()["pasted"], json!(["hello"]));
+
+    fake.cli(&["kill", "--target", "far"])
+        .assert_success("kill far");
+    assert!(fake.block(&far).is_none(), "the block is closed");
+    assert!(
+        fake.record(INSTANCE, "far").is_none(),
+        "the record is deleted"
+    );
+    let rows = json_payload(&fake.cli(&["list", "--format", "json"]), "list");
+    assert!(
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["name"] != "far"),
+        "{rows}"
+    );
+
+    for call in fake.log() {
+        // A call names the block when any argument is its id (`-b`, or positional).
+        if has(&call, &far) {
+            assert_eq!(flag_value(&call, "-s"), Some(far.as_str()), "{call:?}");
+        }
+    }
+}
+
+/// Acceptance (P3.2): a block id that no session has, given as `status --target`, exits
+/// 1 in every output format with stderr that names the block id as not found.
+#[test]
+fn an_unknown_block_id_target_exits_1_naming_it_in_every_format() {
+    let fake = FakeRex::start("rex-unknown-block");
+    let missing = "block:00000000-0000-4000-8000-777777777777";
+    for format in ["concise", "json", "raw"] {
+        let out = fake.cli(&["status", "--target", missing, "--format", format]);
+        assert_eq!(out.status, 1, "{format}: {out:?}");
+        assert!(
+            out.stderr.contains(missing) && out.stderr.contains("not found"),
+            "{format}: {}",
+            out.stderr
+        );
+    }
+}
+
+/// Acceptance (P3.2): `status --target <name>` on a live block looks the block up with
+/// `rex block inspect` and runs no `rex ls` and no `rex block ls`.
+#[test]
+fn status_by_name_looks_up_one_block_with_inspect() {
+    let fake = FakeRex::start("rex-inspect");
+    let block = fake.add_block(INSTANCE, json!({}));
+    fake.write_record(INSTANCE, "unset", "a", Some(&block));
+    fake.clear_log();
+    json_payload(
+        &fake.cli(&["status", "--target", "a", "--format", "json"]),
+        "status a",
+    );
+    let inspects = fake.calls(&["block", "inspect"]);
+    assert!(!inspects.is_empty(), "{:?}", fake.log());
+    for inspect in &inspects {
+        assert!(has(inspect, "--json"), "{inspect:?}");
+    }
+    assert!(fake.calls(&["ls"]).is_empty(), "{:?}", fake.log());
+    assert!(fake.calls(&["block", "ls"]).is_empty(), "{:?}", fake.log());
+}
+
+/// Acceptance (P3.2, PRD-261107-0825-01 P4.5): a registered name whose block inspect
+/// answers `not found` is dead: the verb fails as an unknown name and the record is
+/// deleted; an inspect that fails any other way is an incomplete listing for that name,
+/// and the record stays.
+#[test]
+fn a_name_whose_block_inspect_fails_is_dead_or_incomplete() {
+    let fake = FakeRex::start("rex-inspect-fail");
+    fake.write_record(
+        INSTANCE,
+        "unset",
+        "gone",
+        Some("block:00000000-0000-4000-8000-999999999999"),
+    );
+    let out = fake.cli(&["capture", "--target", "gone"]);
+    assert_eq!(out.status, 1, "{out:?}");
+    assert!(
+        out.stderr.contains("no pane registered with name \"gone\""),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        fake.record(INSTANCE, "gone").is_none(),
+        "the record is deleted"
+    );
+
+    let block = fake.add_block(INSTANCE, json!({}));
+    fake.write_record(INSTANCE, "unset", "lost", Some(&block));
+    fake.edit_server(INSTANCE, |server| server["inspect_fail"] = json!(true));
+    let out = fake.cli(&["capture", "--target", "lost"]);
+    assert_eq!(out.status, 1, "{out:?}");
+    assert!(
+        out.stderr.contains("pane list incomplete: lost"),
+        "{}",
+        out.stderr
+    );
+    assert!(fake.record(INSTANCE, "lost").is_some(), "the record stays");
+}
+
+/// Acceptance (P3.3, PRD-261112-2108-01 P3.1): with only `REX_BLOCK` set, a no-split
+/// `launch` creates the block in the calling block's session; with none of
+/// `REX_SESSION`, `TMUX_TOOLS_REX_SESSION`, and `REX_BLOCK`, it exits 1 naming all
+/// three and creates nothing.
+#[test]
+fn a_new_window_falls_back_to_the_calling_blocks_session() {
+    let fake = FakeRex::start("rex-session-fallback");
+    fake.edit_server(INSTANCE, |server| {
+        server["sessions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"session_id": SESSION2, "label": "second"}))
+    });
+    fake.edit_block(CALLER, |block| block["session_id"] = json!(SESSION2));
+    fake.cli_with(
+        &["launch", "--name", "x", "--cmd", "true"],
+        &[],
+        &["REX_SESSION", "TMUX_TOOLS_REX_SESSION"],
+    )
+    .assert_success("launch from REX_BLOCK");
+    let creates = fake.creates();
+    assert_eq!(creates.len(), 1, "{creates:?}");
+    assert_eq!(command_words(&creates[0]), ["run"], "{creates:?}");
+    assert_eq!(flag_value(&creates[0], "-s"), Some(SESSION2), "{creates:?}");
+
+    fake.clear_log();
+    let out = fake.cli_with(
+        &["launch", "--name", "y", "--cmd", "true"],
+        &[("TMUX_TOOLS_HOST", "rex")],
+        &["REX_SESSION", "TMUX_TOOLS_REX_SESSION", "REX_BLOCK"],
+    );
+    assert_eq!(out.status, 1, "{out:?}");
+    for name in ["REX_SESSION", "TMUX_TOOLS_REX_SESSION", "REX_BLOCK"] {
+        assert!(out.stderr.contains(name), "{name}: {}", out.stderr);
+    }
+    assert!(fake.creates().is_empty(), "{:?}", fake.log());
+    assert!(fake.record(INSTANCE, "y").is_none());
+}
+
 /// P7.5: `launch` runs `(<command>); exec $SHELL`; `--bare` runs the command with no
 /// wrap.
 #[test]
@@ -2267,6 +2505,35 @@ if [ -n "${FAKE_CLAUDE_SPLIT-}" ]; then
 fi
 exit 0
 "#;
+
+/// PRD-261112-2108-01 P6.5, PRD-261108-0447-01 P2.7: below `api_revision` 37 the
+/// `claude-teams` Launcher fails open with `<reason>` `rex api revision <n> is older
+/// than 37` and creates no team directory.
+#[test]
+fn claude_teams_fails_open_below_api_revision_37() {
+    let fake = FakeRex::start("rex-claude-revision");
+    write_executable(&fake.dir.join("bin/claude"), FAKE_CLAUDE);
+    let args_file = fake.dir.join("claude-args");
+    let args_file_str = args_file.display().to_string();
+    fake.edit_server(INSTANCE, |server| server["api_revision"] = json!(36));
+    let out = fake.cli_with(
+        &["claude-teams"],
+        &[("FAKE_CLAUDE_ARGS", args_file_str.as_str())],
+        &[],
+    );
+    out.assert_success("claude-teams on revision 36");
+    assert_eq!(
+        out.stderr,
+        "claude-teams: no team: rex api revision 36 is older than 37; starting claude \
+         without teammate panes\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&args_file).unwrap(),
+        "--teammate-mode\nin-process\n"
+    );
+    let teams = fake.dir.join("state/tmux-tools/teams");
+    assert!(!teams.exists() || std::fs::read_dir(&teams).unwrap().next().is_none());
+}
 
 /// Acceptance (PRD-261115-0921-01 P2): `claude-teams` in a plain (unregistered) Rex
 /// block sets up a Team: no `claude-teams: no team` line, Claude gets `--teammate-mode
@@ -3935,8 +4202,20 @@ impl LiveRun {
     /// The CLI from the repository root (a directory Claude already trusts), with the
     /// operator's registry (`XDG_STATE_HOME` as inherited) and the run's agent config.
     fn cli(&self, args: &[&str]) -> CmdOutput {
+        self.cli_with(args, &[], &[])
+    }
+
+    /// [`LiveRun::cli`] with `set` added and `remove` removed after the run's
+    /// environment.
+    fn cli_with(&self, args: &[&str], set: &[(&str, &str)], remove: &[&str]) -> CmdOutput {
         let mut command = Command::new(BIN);
         self.env(&mut command);
+        for (key, value) in set {
+            command.env(key, value);
+        }
+        for key in remove {
+            command.env_remove(key);
+        }
         let child = command
             .args(args)
             .current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -3999,7 +4278,8 @@ impl LiveRun {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let capture =
-                String::from_utf8_lossy(&self.rex(&["capture", "-b", block]).stdout).into_owned();
+                String::from_utf8_lossy(&self.rex(&["capture", "-s", block, "-b", block]).stdout)
+                    .into_owned();
             if capture.contains(text) {
                 return;
             }
@@ -4028,7 +4308,7 @@ impl Drop for LiveRun {
         let close = |id: &str| {
             if id != self.caller {
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    self.rex(&["block", "close", id])
+                    self.rex(&["block", "close", "-s", id, id])
                 }));
             }
         };
@@ -4118,6 +4398,71 @@ fn rex_live_contract_suite() {
     assert_eq!(block["window_id"], caller_window, "{block}");
     assert_eq!(block["label"], split_name.as_str(), "{block}");
     println!("P8.4 --split v block {split} ({split_name}) is beside the caller: ok");
+
+    // PRD-261212-0226-01 P3: a block in another Rex session is reached by name from the
+    // caller: `capture` reads it, `status` reports its session, and `kill` closes it and
+    // deletes its record.
+    let other_session = run.rex_json(&["ls", "--json"])["sessions"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|session| session["session_id"].as_str().map(str::to_owned))
+        .find(|session| *session != run.session)
+        .expect("the live run needs a second Rex session on the default server");
+    let far_name = run.n("far");
+    let far_token = format!("FAR-{}", run.tag);
+    let far = run.pane_of(
+        &run.cli_with(
+            &[
+                "launch",
+                "--bare",
+                "--name",
+                &far_name,
+                "--cmd",
+                &format!("echo {far_token}; sleep 600"),
+                "--format",
+                "json",
+            ],
+            &[("TMUX_TOOLS_REX_SESSION", other_session.as_str())],
+            &["REX_SESSION"],
+        ),
+        "launch in another session",
+    );
+    let (session, _) = run.block(&far);
+    assert_eq!(session, other_session, "the block is in the other session");
+    run.wait_capture(&far, &far_token);
+    let out = run.cli(&["capture", "--target", &far_name, "--all"]);
+    out.assert_success("capture in another session");
+    assert!(out.stdout.contains(&far_token), "{out:?}");
+    let status = json_payload(
+        &run.cli(&["status", "--target", &far_name, "--format", "json"]),
+        "status in another session",
+    );
+    assert_eq!(status["pane_id"], far.as_str(), "{status}");
+    assert_eq!(status["session"], other_session.as_str(), "{status}");
+    run.cli(&["kill", "--target", &far_name])
+        .assert_success("kill in another session");
+    assert!(
+        run.all_blocks()
+            .iter()
+            .all(|(_, block)| block["block_id"] != far.as_str()),
+        "the block in the other session is closed"
+    );
+    // Killed and checked: the final P8.6 kill loop skips it.
+    run.names.borrow_mut().retain(|name| *name != far_name);
+    let rows = json_payload(
+        &run.cli(&["list", "--format", "json"]),
+        "list after far kill",
+    );
+    assert!(
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["name"] != far_name.as_str()),
+        "{rows}"
+    );
+    println!("PRD-261212-0226-01 P3 capture and kill of {far} in {other_session}: ok");
 
     // A literal send and a key send (P5.3).
     run.wait_capture(&split, "HEXECHO READY");

@@ -13,8 +13,8 @@ with `down`, fails every call with exit 1 (as `rex` does when no server runs).
 `ls_garbage` makes it answer output that does not parse; `block_ls_sleep` and
 `block_ls_garbage` list the sessions whose `block ls` sleeps 5 seconds or answers
 output that does not parse. `on_block_ls` ({"block", "records"}) adds those records,
-stamped now, to that block during the first `block ls` after a `program_status` read,
-and is then cleared.
+stamped now, to that block during the first `block ls` or `block inspect` after a
+`program_status` read, and is then cleared.
 
 A block is {"block_id", "session_id", "window_id", "label", "argv", "cwd", "lines",
 "rows", "columns", "alternate", "modes", "records", "sent", "pasted", "keys",
@@ -35,6 +35,13 @@ lines, `drop` removes that many oldest lines, `rows`, `columns`, `alternate` set
 `block rename BLOCK -- LABEL` sets the block's `label`; any other argument shape is a
 usage error (exit 2). A server's `rename_gone` removes the block first, so the rename
 fails as not found (exit 3); its `rename_fail` fails the rename with exit 1.
+
+A block id given without `-s` (the `-b` value, or a positional id such as `block close
+<id>`) resolves only in the caller's session (`REX_SESSION`, else the session of
+`REX_BLOCK`), else the call fails `not found` (exit 3), as real Rex does; `-s <block id>`
+resolves it in that block's session. `block inspect -s <b> <b> --json` answers
+{"session_id", "block": {"block_id", "label", "window_id", "placement"}}; a server's
+`inspect_fail` fails every inspect with exit 1.
 
 - FAKE_REX_LOG: append each call's argv as one JSON line.
 - FAKE_REX_DELAY: sleep that many seconds at the start of every call, before it
@@ -149,11 +156,44 @@ if len(command) > 2 and command[0] in ("block", "api"):
     command = command[:2]
 
 
-def find(block_id):
+def any_block(block_id):
     for block in server["blocks"]:
         if block["block_id"] == block_id:
             return block
-    fail('block target "%s" not found' % block_id, 3)
+    return None
+
+
+def caller_session():
+    """The session a block id given without `-s` resolves in: `REX_SESSION`, else the
+    session of `REX_BLOCK`."""
+    session = os.environ.get("REX_SESSION")
+    if session:
+        return session
+    caller = any_block(os.environ.get("REX_BLOCK") or "")
+    return caller["session_id"] if caller else None
+
+
+def scope_session():
+    """The session of this call: `-s <block id>` is that block's session, `-s
+    <session id>` that session, and no `-s` the caller's session."""
+    scope = options.get("-s")
+    if scope is None:
+        return caller_session()
+    if scope.startswith("block:"):
+        block = any_block(scope)
+        if block is None:
+            fail('block "%s" not found' % scope, 3)
+        return block["session_id"]
+    return scope
+
+
+def find(block_id):
+    """The block `block_id`, resolved only in this call's session (`scope_session`)."""
+    block = any_block(block_id)
+    if block is None or block["session_id"] != scope_session():
+        fail('block target "%s" not found: session scope: no open block has ID "%s"'
+             % (block_id, block_id), 3)
+    return block
 
 
 def new_id(kind):
@@ -165,11 +205,23 @@ def new_id(kind):
 if command == ["server", "status"]:
     time.sleep(server.get("status_sleep", 0))
     answer({"endpoint": address, "instance_id": server["instance_id"],
-            "api_revision": server.get("api_revision", 13)})
+            "api_revision": server.get("api_revision", 37)})
 
 def garbage():
     sys.stdout.write("not json\n")
     sys.exit(0)
+
+
+def publish_on_lookup():
+    """Apply `on_block_ls` once a `program_status` read happened."""
+    publish = server.get("on_block_ls")
+    if publish and server.get("status_read"):
+        target = any_block(publish["block"])
+        stamp = now_rfc3339()
+        for record in publish.get("records", []):
+            target["records"].append({"state": record, "updated_at": stamp})
+        server["on_block_ls"] = None
+        save(state)
 
 
 if command == ["ls"]:
@@ -188,14 +240,7 @@ if command == ["block", "ls"]:
         time.sleep(5)
     if session in server.get("block_ls_garbage", []):
         garbage()
-    publish = server.get("on_block_ls")
-    if publish and server.get("status_read"):
-        target = find(publish["block"])
-        stamp = now_rfc3339()
-        for record in publish.get("records", []):
-            target["records"].append({"state": record, "updated_at": stamp})
-        server["on_block_ls"] = None
-        save(state)
+    publish_on_lookup()
     if not any(s["session_id"] == session for s in server["sessions"]):
         fail('session "%s" not found' % session, 3)
     rows = []
@@ -204,6 +249,16 @@ if command == ["block", "ls"]:
             rows.append({"block_id": block["block_id"], "label": block.get("label", ""),
                          "window_id": block.get("window_id"), "placement": "placed"})
     answer({"blocks": rows})
+
+if command == ["block", "inspect"]:
+    publish_on_lookup()
+    block = find(positional[0] if positional else os.environ.get("REX_BLOCK", ""))
+    if server.get("inspect_fail"):
+        fail("block.inspect request failed", 1)
+    answer({"session_id": block["session_id"],
+            "block": {"block_id": block["block_id"], "label": block.get("label", ""),
+                      "window_id": block.get("window_id"), "placement": "placed"},
+            "api": {}})
 
 if command in (["run"], ["split"]):
     if command == ["split"]:
@@ -297,9 +352,9 @@ if command == ["api", "call"]:
     request = json.loads(positional[1])
     if method != "block.event":
         fail("unknown method %s" % method, 2)
-    block = find(request["block_id"])
-    if request.get("session_id") != block["session_id"]:
-        fail("session mismatch", 3)
+    block = any_block(request["block_id"])
+    if block is None or request.get("session_id") != block["session_id"]:
+        fail('block target "%s" not found' % request["block_id"], 3)
     event = request["event"]
     if event["type"] == "paste":
         text = event["payload"]["text"]
