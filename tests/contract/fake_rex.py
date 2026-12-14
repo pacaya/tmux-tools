@@ -18,15 +18,18 @@ and is then cleared.
 
 A block is {"block_id", "session_id", "window_id", "label", "argv", "cwd", "lines",
 "rows", "columns", "alternate", "modes", "records", "sent", "pasted", "keys",
-"on_send"}. `modes` lists the DEC private modes that are on (1, 2004, ...). A record is
-{"state", "updated_at"}.
+"on_send", "on_capture", "status_fail"}. `modes` lists the DEC private modes that are on
+(1, 2004, ...). A record is {"state", "updated_at"}, plus `id` for a Subagent record.
+`status_fail` fails every `program_status` call with exit 1. `on_capture` (`records`)
+replaces the block's records after the next `capture` answers, and is then cleared.
 
 A server's `create` sets how the next `run` or `split` ends: {"exit": <code>,
 "make": <bool>, "garbage": <bool>}; the default makes the block and answers its JSON.
 
 `api call block.event` with a `paste` event adds the text to `pasted` and its lines to
 the block's `lines`. `send-key enter` then applies the block's `on_send` (set by a
-test): `records` adds records stamped now, `append` adds lines, `rewrite` replaces all
+test): `records` adds records stamped now (a string is a Main record's state, an
+object a record with its own fields), `append` adds lines, `rewrite` replaces all
 lines, `drop` removes that many oldest lines, `rows`, `columns`, `alternate` set them.
 
 `block rename BLOCK -- LABEL` sets the block's `label`; any other argument shape is a
@@ -235,6 +238,11 @@ if command in (["run"], ["split"]):
 if command == ["capture"]:
     block = find(options.get("-b"))
     sys.stdout.write("".join(line + "\n" for line in block["lines"]) or "\n")
+    effect = block.get("on_capture")
+    if effect:
+        block["records"] = effect.get("records", [])
+        block["on_capture"] = None
+        save(state)
     sys.exit(0)
 
 if command == ["block", "call"]:
@@ -247,6 +255,8 @@ if command == ["block", "call"]:
         modes = [{"name": "m%d" % n, "number": n, "set": n in on} for n in (1, 25, 1049, 2004)]
         answer({"screen": "alternate" if block.get("alternate") else "primary", "modes": modes})
     if method == "program_status":
+        if block.get("status_fail"):
+            fail("block.program_status request failed", 1)
         if server.get("on_block_ls") and not server.get("status_read"):
             server["status_read"] = True
             save(state)
@@ -267,7 +277,10 @@ if command == ["send-key"]:
     if "enter" in positional and effect:
         stamp = now_rfc3339()
         for record in effect.get("records", []):
-            block["records"].append({"state": record, "updated_at": stamp})
+            if isinstance(record, dict):
+                block["records"].append(dict(record, updated_at=stamp))
+            else:
+                block["records"].append({"state": record, "updated_at": stamp})
         if "rewrite" in effect:
             block["lines"] = list(effect["rewrite"])
         block["lines"].extend(effect.get("append", []))

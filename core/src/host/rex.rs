@@ -22,8 +22,9 @@ use crate::host::history_mark;
 use crate::host::orca::keys;
 use crate::host::{
     CaptureRange, Delivery, HistoryProbe, HistorySince, Host, HostCapabilities, HostPort,
-    HostState, ListScope, PaneDescription, PaneListing, PaneSummary, RegistrationKey,
-    ScreenCapture, SelectionSource, SplitDirection, Submission, Unsupported, WindowHome,
+    HostState, HostStateReading, ListScope, PaneDescription, PaneListing, PaneSummary,
+    RegistrationKey, ScreenCapture, SelectionSource, SplitDirection, Submission, Unsupported,
+    WindowHome,
 };
 use crate::layout::{Registration, WindowGeometry};
 use crate::names::{self, Registered};
@@ -168,6 +169,8 @@ struct Checked {
 /// One `program_status` record: its Host state (P6.2), raw state word, and time.
 #[derive(Clone, Debug)]
 struct StatusRecord {
+    /// Whether the record has an `id`: a Subagent record, not the Main record.
+    subagent: bool,
     state: String,
     updated_ms: Option<u64>,
     /// `updated_at` at full precision, in nanoseconds since the Unix epoch.
@@ -209,7 +212,8 @@ struct Pending {
 
 impl Pending {
     fn observe(&mut self, records: &[StatusRecord]) {
-        for record in records {
+        // P6.6, P6.7: only the Main record confirms or is a Turn observation.
+        for record in records.iter().filter(|record| !record.subagent) {
             if !record.updated_ms.is_some_and(|ms| ms > self.sent_ms) {
                 continue;
             }
@@ -501,6 +505,7 @@ impl RexHost {
             .filter_map(|record| {
                 let updated_ns = str_field(record, "updated_at").and_then(rfc3339_ns);
                 Some(StatusRecord {
+                    subagent: record.get("id").is_some_and(|id| !id.is_null()),
                     state: str_field(record, "state")?.to_owned(),
                     updated_ms: updated_ns.map(|ns| (ns / 1_000_000) as u64),
                     updated_ns,
@@ -515,12 +520,38 @@ impl RexHost {
         Ok(records)
     }
 
-    /// P6.2: the record with the newest `updated_at`, compared at full precision.
-    fn newest_record(&self, block: &str) -> Result<Option<StatusRecord>> {
-        Ok(self
-            .status_records(block)?
-            .into_iter()
-            .max_by_key(|record| record.updated_ns.unwrap_or(0)))
+    /// P6.2: the Main record (no `id`); of several, the newest by `updated_at` at full
+    /// precision.
+    fn main_record(records: &[StatusRecord]) -> Option<&StatusRecord> {
+        records
+            .iter()
+            .filter(|record| !record.subagent)
+            .max_by_key(|record| record.updated_ns.unwrap_or(0))
+    }
+
+    /// P6.2: the Host state of `block`. Any Subagent record in `working` makes it
+    /// `working`; otherwise the Main record maps it, and no Main record is `null`. The
+    /// time is the Main record's `updated_at`.
+    fn reading(&self, block: &str) -> Result<Option<HostStateReading>> {
+        let records = self.status_records(block)?;
+        let main = Self::main_record(&records);
+        let main_state = main.and_then(StatusRecord::host_state);
+        let began_ms = main.and_then(|record| record.updated_ms);
+        if records
+            .iter()
+            .any(|record| record.subagent && record.state == "working")
+        {
+            return Ok(Some(HostStateReading {
+                state: HostState::Working,
+                began_ms,
+                from_subagent: main_state != Some(HostState::Working),
+            }));
+        }
+        Ok(main_state.map(|state| HostStateReading {
+            state,
+            began_ms,
+            from_subagent: false,
+        }))
     }
 
     /// `rex capture -b <block>` in text format, as lines.
@@ -1425,7 +1456,16 @@ impl HostPort for RexHost {
     }
 
     fn host_word(&self, pane: &str) -> Result<Option<String>> {
-        Ok(self.newest_record(pane)?.map(|record| record.state))
+        // P6.2: the Main record's raw `state`, or `working` when a Subagent record
+        // decided.
+        let records = self.status_records(pane)?;
+        if records
+            .iter()
+            .any(|record| record.subagent && record.state == "working")
+        {
+            return Ok(Some("working".to_owned()));
+        }
+        Ok(Self::main_record(&records).map(|record| record.state.clone()))
     }
 
     fn refuses_unguaranteed_multiline(&self) -> bool {
@@ -1640,9 +1680,9 @@ impl HostPort for RexHost {
     }
 
     fn submit_prompt(&self, pane: &str, text: &str, _wait: Duration) -> Result<Submission> {
-        let baseline_not_working = self
-            .newest_record(pane)?
-            .and_then(|record| record.host_state())
+        // P6.6: the Main record's state before the send did not map to `working`.
+        let records = self.status_records(pane)?;
+        let baseline_not_working = Self::main_record(&records).and_then(StatusRecord::host_state)
             != Some(HostState::Working);
         let session = self.session_of_block(pane)?;
         // P6.3: a `paste` event, then Enter.
@@ -1709,8 +1749,17 @@ impl HostPort for RexHost {
 
     fn host_state_since(&self, pane: &str) -> Result<Option<(HostState, Option<u64>)>> {
         Ok(self
-            .newest_record(pane)?
-            .and_then(|record| Some((record.host_state()?, record.updated_ms))))
+            .host_state_reading(pane)?
+            .map(|reading| (reading.state, reading.began_ms)))
+    }
+
+    fn host_state_reading(&self, pane: &str) -> Result<Option<HostStateReading>> {
+        self.reading(pane)
+    }
+
+    fn status_only_polls(&self) -> bool {
+        // PRD-261212-0226-01 P2.7.
+        true
     }
 }
 

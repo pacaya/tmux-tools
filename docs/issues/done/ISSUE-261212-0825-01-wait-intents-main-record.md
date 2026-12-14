@@ -2,7 +2,9 @@
 id: ISSUE-261212-0825-01
 kind: issue
 category: enhancement
-status: ready-for-agent
+status: done
+claimed_by: implement-issue@agentmac
+claimed_at: 2026-12-14T07:31:49Z
 brief_contract: agent-brief.v3
 context: tmux-tools
 summary: Host-neutral wait intents (--for turn|text, --fallback-until), Rex Host state from the Main record, and status-only Rex polls
@@ -66,3 +68,36 @@ contract:
 **Verification and release:** `cargo test --workspace --features test-fixtures` passes; The implementer runs `TMUX_TOOLS_LIVE_REX=1` with a Claude pane that runs a background subagent, where `wait-idle --for turn` ends only after the subagent ends; it gates closure and its result goes in the closing report. Released by ISSUE-261212-0825-05.
 
 **Out of scope:** skill edits in repository `claude`; `-s` block addressing; `resume_command`; Status reports; event streams.
+
+## Context Pack — canonical at claim (2026-12-14T07:31:49Z)
+
+**Contract approval:** `dispatch-20261214T024255Z` · canonical · revision check complete
+
+**Issue binding:** `tmux-tools:ISSUE-261212-0825-01` · revision `4f6a49f2269603e03c331372b5d0785a60956829` · sha256 `4a0269594b752cf9932d3922aa40b2b737bd9da6031aef585f5376a309bcb6c5`
+
+**Required source objects:**
+- `tmux-tools:PRD-261107-0825-01#p6-host-state` · revision `1f41eda8db269f5fc12a77ef08b0ed951df348ea` · sha256 `a6e99183d80d1737618b27c663456f57246d7511b786d4ae70157a904753b9c4` · `objects/a6e99183d80d1737618b27c663456f57246d7511b786d4ae70157a904753b9c4.md`
+- `tmux-tools:PRD-261112-2108-01#p6-state` · revision `1f41eda8db269f5fc12a77ef08b0ed951df348ea` · sha256 `4d5b12b07f1a9c096134dbde3227de3dcf28d356d8c10c39c6b1b8611f565447` · `objects/4d5b12b07f1a9c096134dbde3227de3dcf28d356d8c10c39c6b1b8611f565447.md`
+- `tmux-tools:PRD-261212-0226-01#contracts` · revision `1f41eda8db269f5fc12a77ef08b0ed951df348ea` · sha256 `70a4f41841d4e42d5dac0a2857b1e8a7ca51d3b1ea5c18c54778e8645d3c4ef3` · `objects/70a4f41841d4e42d5dac0a2857b1e8a7ca51d3b1ea5c18c54778e8645d3c4ef3.md`
+- `tmux-tools:PRD-261212-0226-01#p1-definitions` · revision `1f41eda8db269f5fc12a77ef08b0ed951df348ea` · sha256 `be75b42e0d4536ddd90718a2e837ad23940eda634f8118c8f0eb03b33426c6c1` · `objects/be75b42e0d4536ddd90718a2e837ad23940eda634f8118c8f0eb03b33426c6c1.md`
+- `tmux-tools:PRD-261212-0226-01#p2-done` · revision `1f41eda8db269f5fc12a77ef08b0ed951df348ea` · sha256 `c848e9df9e2ee9532bbfa7f54d026f681de1904cbc0db8fb52490f57fdd3e89f` · `objects/c848e9df9e2ee9532bbfa7f54d026f681de1904cbc0db8fb52490f57fdd3e89f.md`
+
+**Bundle manifest:** `.planning-contracts/bundles/ISSUE-261212-0825-01/manifest.json`
+
+**Test seam:** `status --format json`, `wait-idle --format json`, `prompt --format json`, CLI exit code/stderr, and the fake `rex` call log
+
+## Code Review
+
+Outcome: ACCEPTED — no findings
+
+## Resolution
+
+- **Commit:** `feat: Host-neutral wait intents (--for turn|text, --fallback-until), Rex Host state from the Main record, and status-only Rex polls (ISSUE-261212-0825-01)`
+- **Route:** `ROUTE: claude — deepseek-suspended` (code-primary feature; Opus `worker-medium` direct implementer).
+- **TDD:** red-green at `status --format json` / `wait-idle --format json` / `prompt --format json` / CLI exit code and stderr / fake `rex` call log.
+- **Review:** Claude and Codex reviews of the issue diff — Outcome: ACCEPTED — no findings. No scope proposals.
+- **Correction:** 1 targeted batch (of 3) for a diff-caused full-suite failure (SUITE-1, `rex_contract::turn_keeps_waiting_after_host_state_turns_null_and_a_failed_read_errors`): test-fixture race (sleep used as synchronization); fixed in `tests/contract/rex.rs` only; both reviewers VERIFIED_FIXED.
+- **Suite:** `cargo test --workspace --features test-fixtures --no-fail-fast` — PASS, 605 passed, 0 failed.
+- **Live Rex check (closure gate):** pass — `TMUX_TOOLS_LIVE_REX=1 cargo test --features test-fixtures --test integration -- --exact rex_contract::rex_live_contract_suite` (debug build of this tree, Rex 1.0.2-preview.2, api_revision 37): with a Claude pane running a background subagent, `wait-idle --for turn` ended 2.0 s after the last `working` Subagent record, `completion_source: host_state`. Release: ISSUE-261212-0825-05.
+- **Environment context:** /tmp/claude-cli-env-rex-follow-ups.md sha256=ef2b744601ecc407242f2d01ba89d3293a0c20ea53021fee0b87a46b6d6cb107 (no ENVIRONMENT_CONFLICT reported).
+- **Date:** 2026-12-14 (UTC)

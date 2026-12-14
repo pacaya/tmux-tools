@@ -8,13 +8,18 @@ use tmux_tools_core::{
     format::{render_capture, strip_ansi, Format},
     host::{self, CaptureRange, HistoryProbe as PaneProbe, Host, HostState, Submission},
     idle::{
-        resolve_timeout, validate_seconds, wait_for_idle, IdleConfig, DEFAULT_READY_STABLE_SECONDS,
+        resolve_timeout, validate_seconds, wait_for_idle, CompletionSource, IdleConfig,
+        DEFAULT_READY_STABLE_SECONDS,
     },
     names, target,
 };
 
 use crate::{
-    cmd::{hosted, send::dispatch_enter, wait_idle::surface_info_for},
+    cmd::{
+        hosted,
+        send::dispatch_enter,
+        wait_idle::{surface_info_for, WaitIntentArgs, WaitOptions},
+    },
     CommonArgs,
 };
 
@@ -35,7 +40,24 @@ pub struct PromptArgs {
     #[arg(long, value_name = "REGEX")]
     pub(crate) until: Option<String>,
     #[command(flatten)]
+    pub(crate) intent: WaitIntentArgs,
+    /// Whether `--idle-seconds` is on the command line, as Clap reports it (set by
+    /// `main`; its default does not count).
+    #[arg(skip)]
+    pub(crate) idle_seconds_given: bool,
+    #[command(flatten)]
     pub(crate) common: CommonArgs,
+}
+
+impl PromptArgs {
+    fn wait_options(&self) -> WaitOptions<'_> {
+        WaitOptions {
+            wait_for: self.intent.wait_for,
+            until: self.until.as_deref(),
+            fallback_until: self.intent.fallback_until.as_deref(),
+            idle_seconds_given: self.idle_seconds_given,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -53,6 +75,7 @@ struct PromptJson<'a> {
     complete: bool,
     host_state: Option<HostState>,
     submit: Submission,
+    completion_source: CompletionSource,
 }
 
 /// The structured refusal reported for JSON output. The command still exits
@@ -94,6 +117,10 @@ impl DeliveryOutcome {
 }
 
 pub fn run(args: &PromptArgs) -> Result<()> {
+    // PRD-261212-0226-01 P2.5: refused option combinations exit 1 before any
+    // transmission.
+    let options = args.wait_options();
+    let fallback = options.validate()?;
     let pane = target::resolve_from_common(&args.common)?;
 
     // Resolve and compile the surface patterns and declared capability, and build the
@@ -107,19 +134,18 @@ pub fn run(args: &PromptArgs) -> Result<()> {
     // no surface, or a surface that supplies no patterns. With patterns present, an
     // `Unknown` capture (neither or both matching) is never treated as idle.
     let idle_on_unknown = patterns.is_none();
-    let cfg = IdleConfig {
+    let mut cfg = IdleConfig {
         idle_seconds: validate_seconds(args.idle_seconds, "idle-seconds")?,
         poll_interval: Duration::from_millis(250),
         timeout: resolve_timeout(args.timeout, "timeout")?,
         surface: patterns,
         ready_stable_seconds: validate_seconds(args.ready_stable_seconds, "ready-stable-seconds")?,
         until_regex: args.until.as_deref().map(Regex::new).transpose()?,
-        idle_on_unknown,
-        host_state: None,
-        until_decides_alone: crate::cmd::wait_idle::until_decides_alone(args.until.is_some()),
-        // Turn observation counts Host state `working` (P9.3).
-        observe_host_state: host::current().capabilities().native_state,
+        ..IdleConfig::default()
     };
+    // Turn observation counts Host state `working` (P9.3). The settle gate of a host
+    // with `submit_confirmation` is set after the send (P6.8).
+    options.apply(&mut cfg, fallback, None, idle_on_unknown);
 
     // A host that observes submission (P6.4) delivers through its own transport.
     if host::current().capabilities().submit_confirmation {
@@ -211,7 +237,6 @@ pub fn run(args: &PromptArgs) -> Result<()> {
         Format::Json => {
             let name = names::get(&pane, names::KEY_NAME)?;
             let rendered = render_capture(&output_since_prompt, Format::Concise);
-            let host = host::current();
             let output = PromptJson {
                 target: &pane,
                 name: name.as_deref(),
@@ -222,9 +247,11 @@ pub fn run(args: &PromptArgs) -> Result<()> {
                 one_submission_delivery: delivery_str,
                 turn_observed,
                 complete,
-                host_state: host.host_state(&pane)?,
+                // P2.6: the snapshot that ended the wait, not a new read.
+                host_state: outcome.host_state,
                 // Without `submit_confirmation` the host gives no observation.
                 submit: Submission::Assumed,
+                completion_source: outcome.source,
             };
             println!("{}", serde_json::to_string(&hosted(&output))?);
         }
@@ -311,8 +338,9 @@ fn run_with_submission(
     // PRD-261112-2108-01 P6.8: a Host state ends the settle only when it is newer than
     // the send; a host that records its own send boundary gives that instant.
     let began_after_ms = host.send_boundary_ms(pane).unwrap_or(submitted_ms);
-    cfg.host_state =
-        crate::cmd::wait_idle::host_state_gate(args.until.is_some(), Some(began_after_ms));
+    if let Some(gate) = cfg.host_state.as_mut() {
+        gate.began_after_ms = Some(began_after_ms);
+    }
     let outcome = wait_for_idle(pane, &cfg)?;
     let submit = host.settle_submission(pane, submit)?;
     let history = host.read_history_since_complete(pane, &mark)?;
@@ -346,8 +374,10 @@ fn run_with_submission(
                 one_submission_delivery: delivery_str,
                 turn_observed,
                 complete,
-                host_state: host.host_state(pane)?,
+                // P2.6: the snapshot that ended the wait, not a new read.
+                host_state: outcome.host_state,
                 submit,
+                completion_source: outcome.source,
             };
             println!("{}", serde_json::to_string(&hosted(&output))?);
         }

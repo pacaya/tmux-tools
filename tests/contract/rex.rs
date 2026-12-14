@@ -62,8 +62,12 @@ impl FakeRex {
         serde_json::from_slice(&std::fs::read(self.state_path()).unwrap()).unwrap()
     }
 
+    /// Replace the state file in one rename, so a fake call that runs meanwhile reads
+    /// either the old or the new state, never a partial file.
     fn save(&self, state: &Value) {
-        std::fs::write(self.state_path(), serde_json::to_vec(state).unwrap()).unwrap();
+        let temporary = self.dir.join("state.json.test-tmp");
+        std::fs::write(&temporary, serde_json::to_vec(state).unwrap()).unwrap();
+        std::fs::rename(&temporary, self.state_path()).unwrap();
     }
 
     fn edit_server(&self, instance: &str, change: impl FnOnce(&mut Value)) {
@@ -1388,10 +1392,12 @@ fn prompt(fake: &FakeRex, timeout: &str, text: &str) -> Value {
     )
 }
 
-/// P6.2: Host state is the newest `program_status` record's state (`error` maps to
-/// `blocked`, no record to `null`); `host_word` is that record's raw state.
+/// P6.2 as revised (PRD-261212-0226-01 P2.1): the Main record decides Host state
+/// (`error` maps to `blocked`, no record to `null`), also when a finished Subagent
+/// record is newer; `host_word` is the Main record's raw state, or `working` when a
+/// Subagent record in `working` decided.
 #[test]
-fn status_reports_the_newest_program_status_record() {
+fn status_reports_the_main_record_over_a_newer_subagent_record() {
     let fake = FakeRex::start("rex-status");
     let block = prompt_block(
         &fake,
@@ -1404,9 +1410,9 @@ fn status_reports_the_newest_program_status_record() {
         &fake.cli(&["status", "--target", "a", "--format", "json"]),
         "status",
     );
-    // 00:00:01-01:00 is 01:00:01Z, newer than 00:00:02Z.
-    assert_eq!(status["host_word"], "done", "{status}");
-    assert_eq!(status["host_state"], "done", "{status}");
+    // 00:00:01-01:00 is 01:00:01Z, newer than 00:00:02Z; the Subagent record is ignored.
+    assert_eq!(status["host_word"], "working", "{status}");
+    assert_eq!(status["host_state"], "working", "{status}");
     for key in [
         "window_index",
         "pane",
@@ -1427,6 +1433,20 @@ fn status_reports_the_newest_program_status_record() {
     assert_eq!(status["host_state"], "blocked", "{status}");
     let rows = json_payload(&fake.cli(&["list", "--format", "json"]), "list");
     assert_eq!(rows[0]["host_state"], "blocked", "{rows}");
+
+    // A Subagent record in `working` decides over an `idle` Main record.
+    fake.edit_block(&block, |block| {
+        block["records"] = json!([
+            {"state": "idle", "updated_at": "2026-01-01T00:00:05Z"},
+            {"id": "s1", "state": "working", "updated_at": "2026-01-01T00:00:01Z"},
+        ])
+    });
+    let status = json_payload(
+        &fake.cli(&["status", "--target", "a", "--format", "json"]),
+        "status subagent working",
+    );
+    assert_eq!(status["host_word"], "working", "{status}");
+    assert_eq!(status["host_state"], "working", "{status}");
 }
 
 /// P6.2: the newest record is chosen at full timestamp precision: `working` at
@@ -1649,6 +1669,483 @@ fn a_height_change_uses_the_rows_after_settle() {
     );
     assert_eq!(result["complete"], true, "{result}");
     assert_eq!(result["output_since_prompt"], "X3\nX4\nX5", "{result}");
+}
+
+// --- PRD-261212-0226-01 P2: wait intents and done from the Main record ----------------
+
+/// An old `updated_at`, before any test's send.
+const OLD: &str = "2020-01-01T00:00:00Z";
+
+/// Start the CLI with `args` on `fake` and return the running child.
+fn spawn_cli(fake: &FakeRex, args: &[&str]) -> std::process::Child {
+    fake.command(args, &[], &[])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn tmux-tools")
+}
+
+/// Block until the running `child` has made `count` `program_status` calls since the
+/// log was last cleared, and check that it is still waiting. A call is logged when it
+/// starts, and the CLI makes its calls one at a time, so `count` logged calls mean the
+/// first `count - 1` have read the fake's state and answered.
+fn await_status_reads(fake: &FakeRex, child: &mut std::process::Child, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        let reads = fake
+            .calls(&["block", "call"])
+            .iter()
+            .filter(|call| has(call, "program_status"))
+            .count();
+        if reads >= count {
+            break;
+        }
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "the wait ended after {reads} program_status reads: {:?}",
+            fake.log()
+        );
+        assert!(Instant::now() < deadline, "{:?}", fake.log());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "the wait ended before the change: {:?}",
+        fake.log()
+    );
+}
+
+fn finish(child: std::process::Child, ctx: &str) -> Value {
+    json_payload(&wait_for_child(child, ctx, Duration::from_secs(60)), ctx)
+}
+
+/// `wait-idle --target a --format json` with `args`.
+fn wait_idle(fake: &FakeRex, args: &[&str]) -> Value {
+    let mut all = vec!["wait-idle", "--target", "a", "--format", "json"];
+    all.extend_from_slice(args);
+    json_payload(&fake.cli(&all), &format!("wait-idle {args:?}"))
+}
+
+/// Acceptance (P2.1, P2.3): with a Main record `idle` and a Subagent record `working`,
+/// `wait-idle --for turn` does not end until the Subagent record clears, then ends
+/// with `completion_source: host_state`.
+#[test]
+fn wait_for_turn_waits_for_a_working_subagent_record() {
+    let fake = FakeRex::start("rex-turn-subagent");
+    let block = prompt_block(
+        &fake,
+        json!({"records": [
+            {"state": "idle", "updated_at": OLD},
+            {"id": "s1", "state": "working", "updated_at": OLD},
+        ]}),
+    );
+    fake.clear_log();
+    let mut child = spawn_cli(
+        &fake,
+        &[
+            "wait-idle",
+            "--target",
+            "a",
+            "--for",
+            "turn",
+            "--timeout",
+            "30",
+            "--format",
+            "json",
+        ],
+    );
+    await_status_reads(&fake, &mut child, 3);
+    fake.edit_block(&block, |block| {
+        block["records"][1]["state"] = json!("done");
+    });
+    let result = finish(child, "wait-idle --for turn");
+    assert_eq!(result["completion_source"], "host_state", "{result}");
+    assert_eq!(result["host_state"], "idle", "{result}");
+}
+
+/// Acceptance (P2.4, P2.3): with Host state `working` and the regex on screen,
+/// `--for text --until` ends with `completion_source: text`; `--for turn
+/// --fallback-until` keeps waiting.
+#[test]
+fn text_ends_on_its_match_while_turn_keeps_waiting_on_working() {
+    let fake = FakeRex::start("rex-text-turn");
+    prompt_block(
+        &fake,
+        json!({"lines": ["MARK-42"], "records": [{"state": "working", "updated_at": OLD}]}),
+    );
+    let result = wait_idle(
+        &fake,
+        &[
+            "--for",
+            "text",
+            "--until",
+            "MARK-\\d+",
+            "--ready-stable-seconds",
+            "0",
+            "--timeout",
+            "10",
+        ],
+    );
+    assert_eq!(result["completion_source"], "text", "{result}");
+    assert_eq!(result["reason"], "until_matched", "{result}");
+    let result = wait_idle(
+        &fake,
+        &[
+            "--for",
+            "turn",
+            "--fallback-until",
+            "MARK-\\d+",
+            "--timeout",
+            "2",
+        ],
+    );
+    assert_eq!(result["completion_source"], "timeout", "{result}");
+    assert_eq!(result["host_state"], "working", "{result}");
+}
+
+/// Acceptance (P2.4): with Host state `done` and no matching text, `--for text
+/// --until` times out.
+#[test]
+fn text_ignores_a_done_host_state() {
+    let fake = FakeRex::start("rex-text-done");
+    prompt_block(
+        &fake,
+        json!({"lines": ["nothing"], "records": [{"state": "done", "updated_at": OLD}]}),
+    );
+    let result = wait_idle(
+        &fake,
+        &["--for", "text", "--until", "MARK", "--timeout", "1"],
+    );
+    assert_eq!(result["completion_source"], "timeout", "{result}");
+    assert_eq!(result["reason"], "timed_out", "{result}");
+}
+
+/// Acceptance (P2.3): with Host state `null`, `--for turn --fallback-until` ends on a
+/// screen that later matches with `completion_source: fallback_regex`; a quiet screen
+/// with no match times out.
+#[test]
+fn turn_with_null_host_state_ends_only_on_the_fallback_regex() {
+    let fake = FakeRex::start("rex-turn-fallback");
+    let block = prompt_block(&fake, json!({"lines": ["working on it"]}));
+    let result = wait_idle(
+        &fake,
+        &[
+            "--for",
+            "turn",
+            "--fallback-until",
+            "DONE",
+            "--timeout",
+            "2",
+        ],
+    );
+    assert_eq!(
+        result["completion_source"], "timeout",
+        "quiet screen: {result}"
+    );
+    assert!(result["host_state"].is_null(), "{result}");
+
+    fake.clear_log();
+    let mut child = spawn_cli(
+        &fake,
+        &[
+            "wait-idle",
+            "--target",
+            "a",
+            "--format",
+            "json",
+            "--for",
+            "turn",
+            "--fallback-until",
+            "DONE",
+            "--ready-stable-seconds",
+            "0",
+            "--timeout",
+            "30",
+        ],
+    );
+    await_status_reads(&fake, &mut child, 3);
+    fake.edit_block(&block, |block| block["lines"] = json!(["DONE"]));
+    let result = finish(child, "wait-idle --fallback-until");
+    assert_eq!(result["completion_source"], "fallback_regex", "{result}");
+}
+
+/// Acceptance (P2.3): after Host state was seen once, a later `null` keeps `--for
+/// turn` waiting until the timeout, also when the fallback regex is on screen; a
+/// failing status read is an error, not `null`.
+#[test]
+fn turn_keeps_waiting_after_host_state_turns_null_and_a_failed_read_errors() {
+    let fake = FakeRex::start("rex-turn-null-later");
+    let block = prompt_block(
+        &fake,
+        json!({"lines": ["READY"], "records": [{"state": "working", "updated_at": OLD}]}),
+    );
+    fake.clear_log();
+    let mut child = spawn_cli(
+        &fake,
+        &[
+            "wait-idle",
+            "--target",
+            "a",
+            "--format",
+            "json",
+            "--for",
+            "turn",
+            "--fallback-until",
+            "READY",
+            "--ready-stable-seconds",
+            "0",
+            "--timeout",
+            "3",
+        ],
+    );
+    await_status_reads(&fake, &mut child, 3);
+    fake.edit_block(&block, |block| block["records"] = json!([]));
+    let result = finish(child, "wait-idle --for turn null later");
+    assert_eq!(result["completion_source"], "timeout", "{result}");
+    assert!(result["host_state"].is_null(), "{result}");
+
+    fake.edit_block(&block, |block| block["status_fail"] = json!(true));
+    let out = fake.cli(&[
+        "wait-idle",
+        "--target",
+        "a",
+        "--format",
+        "json",
+        "--for",
+        "turn",
+        "--fallback-until",
+        "READY",
+        "--ready-stable-seconds",
+        "0",
+        "--timeout",
+        "3",
+    ]);
+    assert_eq!(out.status, 1, "{out:?}");
+    assert!(out.stderr.contains("program_status"), "{}", out.stderr);
+}
+
+/// Acceptance (P2.5): each refused combination exits 1, and `prompt` sends nothing.
+/// `--idle-seconds 2` equals its default and still counts as given.
+#[test]
+fn refused_wait_option_combinations_exit_1_before_any_transmission() {
+    let fake = FakeRex::start("rex-p25");
+    prompt_block(&fake, json!({"on_send": {"records": ["done"]}}));
+    let combinations: [&[&str]; 6] = [
+        &["--for", "turn", "--until", "x"],
+        &[
+            "--for",
+            "turn",
+            "--fallback-until",
+            "x",
+            "--idle-seconds",
+            "2",
+        ],
+        &["--for", "text"],
+        &["--for", "text", "--until", "x", "--idle-seconds", "2"],
+        &["--for", "text", "--until", "x", "--fallback-until", "y"],
+        &["--fallback-until", "x"],
+    ];
+    for options in combinations {
+        for verb in ["wait-idle", "prompt"] {
+            fake.clear_log();
+            let mut args = vec![verb, "--target", "a", "--timeout", "1"];
+            args.extend_from_slice(options);
+            if verb == "prompt" {
+                args.push("hello");
+            }
+            let out = fake.cli(&args);
+            assert_eq!(out.status, 1, "{args:?}: {out:?}");
+            for words in [&["api"][..], &["send-key"], &["send"], &["capture"]] {
+                assert!(fake.calls(words).is_empty(), "{args:?}: {:?}", fake.log());
+            }
+        }
+    }
+}
+
+/// Acceptance (P6.6, P6.7, P2.1): a Main record unchanged since before the send and a
+/// Subagent record in `working` written after the send: `prompt` ends at the timeout
+/// with `submit: accepted` and `turn_observed: false`.
+#[test]
+fn a_subagent_record_after_the_send_neither_confirms_nor_observes_the_turn() {
+    let fake = FakeRex::start("rex-subagent-send");
+    prompt_block(
+        &fake,
+        json!({
+            "records": [{"state": "idle", "updated_at": OLD}],
+            "on_send": {"records": [{"id": "s1", "state": "working"}]},
+        }),
+    );
+    let result = prompt(&fake, "2", "hello");
+    assert_eq!(result["reason"], "timed_out", "{result}");
+    assert_eq!(result["completion_source"], "timeout", "{result}");
+    assert_eq!(result["submit"], "accepted", "{result}");
+    assert_eq!(result["turn_observed"], false, "{result}");
+}
+
+/// Acceptance (P2.3, P6.8): with a stale terminal Main record from before the send,
+/// `prompt --for turn` keeps waiting; a Main record `done` after the send ends it with
+/// no `working` record seen first.
+#[test]
+fn prompt_for_turn_ignores_a_stale_terminal_main_record() {
+    let fake = FakeRex::start("rex-prompt-turn");
+    let block = prompt_block(
+        &fake,
+        json!({"records": [{"state": "done", "updated_at": OLD}]}),
+    );
+    let args = [
+        "prompt",
+        "--target",
+        "a",
+        "--format",
+        "json",
+        "--for",
+        "turn",
+        "--timeout",
+    ];
+    let mut stale = args.to_vec();
+    stale.extend(["2", "hello"]);
+    let result = json_payload(&fake.cli(&stale), "prompt --for turn stale");
+    assert_eq!(result["completion_source"], "timeout", "{result}");
+
+    fake.edit_block(&block, |block| {
+        block["on_send"] = json!({"records": ["done"]})
+    });
+    let mut fresh = args.to_vec();
+    fresh.extend(["20", "again"]);
+    let result = json_payload(&fake.cli(&fresh), "prompt --for turn fresh");
+    assert_eq!(result["completion_source"], "host_state", "{result}");
+    assert_eq!(result["host_state"], "done", "{result}");
+}
+
+/// Acceptance (P2.7): while Host state decides, a poll reads only `program_status`;
+/// no `capture` and no `size` call is made before the wait ends, and one capture gives
+/// `final_capture`.
+#[test]
+fn a_wait_decided_by_host_state_polls_only_program_status() {
+    let fake = FakeRex::start("rex-status-only");
+    let block = prompt_block(
+        &fake,
+        json!({"lines": ["S1"], "records": [{"state": "working", "updated_at": OLD}]}),
+    );
+    fake.clear_log();
+    let mut child = spawn_cli(
+        &fake,
+        &[
+            "wait-idle",
+            "--target",
+            "a",
+            "--format",
+            "json",
+            "--timeout",
+            "30",
+        ],
+    );
+    await_status_reads(&fake, &mut child, 3);
+    fake.edit_block(&block, |block| {
+        block["records"] = json!([{"state": "done", "updated_at": OLD}])
+    });
+    let result = finish(child, "wait-idle status-only");
+    assert_eq!(result["completion_source"], "host_state", "{result}");
+    assert_eq!(result["final_capture"], "S1\n", "{result}");
+    let log = fake.log();
+    let is = |call: &Vec<String>, method: &str| {
+        command_words(call) == ["block", "call"] && has(call, method)
+    };
+    let last_status = log
+        .iter()
+        .rposition(|call| is(call, "program_status"))
+        .expect("a program_status read");
+    let statuses = log.iter().filter(|call| is(call, "program_status")).count();
+    assert!(statuses >= 3, "{log:?}");
+    let captures: Vec<usize> = log
+        .iter()
+        .enumerate()
+        .filter(|(_, call)| command_words(call) == ["capture"])
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(captures.len(), 1, "{log:?}");
+    assert!(captures[0] > last_status, "{log:?}");
+    assert!(
+        log[..last_status].iter().all(|call| !is(call, "size")),
+        "{log:?}"
+    );
+}
+
+/// Acceptance (P2.6): the ending `host_state` is the snapshot that ended the wait, not
+/// a new read after it.
+#[test]
+fn the_result_reports_the_host_state_that_ended_the_wait() {
+    let fake = FakeRex::start("rex-snapshot");
+    prompt_block(
+        &fake,
+        json!({
+            "records": [{"state": "done", "updated_at": OLD}],
+            "on_capture": {"records": [{"state": "working", "updated_at": OLD}]},
+        }),
+    );
+    let result = wait_idle(&fake, &["--for", "turn", "--timeout", "10"]);
+    assert_eq!(result["completion_source"], "host_state", "{result}");
+    assert_eq!(result["host_state"], "done", "{result}");
+}
+
+/// `agents.toml` for an agent `ttsurf` whose surface `s` is ready on `READY` and busy
+/// on `BUSY`, and a Pane record `a` for it.
+fn surface_block(fake: &FakeRex, lines: &[&str]) -> String {
+    std::fs::create_dir_all(fake.dir.join("config/tmux-tools")).unwrap();
+    std::fs::write(
+        fake.dir.join("config/tmux-tools/agents.toml"),
+        "[ttsurf]\nbinary = \"/bin/sh\"\ndefault_surface = \"s\"\n\n\
+         [ttsurf.surfaces.s]\nready_regex = \"^READY$\"\nbusy_regex = \"BUSY\"\n\n\
+         [ttsurf.access.default]\nargs = []\n",
+    )
+    .unwrap();
+    let block = prompt_block(fake, json!({"lines": lines}));
+    let path = fake.registry().join(INSTANCE).join("a.json");
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    record["agent"] = json!("ttsurf");
+    record["surface"] = json!("s");
+    std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+    block
+}
+
+/// Acceptance (P2.3): with Host state `null` and no `--fallback-until`, `--for turn`
+/// keeps waiting on an `unknown` screen and Readiness ends it with `surface`; with
+/// `--idle-seconds`, a quiet `unknown` screen ends with `screen_idle` and a `busy`
+/// screen never ends it.
+#[test]
+fn turn_with_null_host_state_follows_readiness_and_explicit_idle_detection() {
+    let fake = FakeRex::start("rex-turn-surface");
+    let block = surface_block(&fake, &["something else"]);
+    let result = wait_idle(&fake, &["--for", "turn", "--timeout", "2"]);
+    assert_eq!(result["completion_source"], "timeout", "unknown: {result}");
+
+    let result = wait_idle(
+        &fake,
+        &["--for", "turn", "--idle-seconds", "0.5", "--timeout", "10"],
+    );
+    assert_eq!(result["completion_source"], "screen_idle", "{result}");
+
+    fake.edit_block(&block, |block| block["lines"] = json!(["BUSY"]));
+    let result = wait_idle(
+        &fake,
+        &["--for", "turn", "--idle-seconds", "0.5", "--timeout", "2"],
+    );
+    assert_eq!(result["completion_source"], "timeout", "busy: {result}");
+
+    fake.edit_block(&block, |block| block["lines"] = json!(["READY"]));
+    let result = wait_idle(
+        &fake,
+        &[
+            "--for",
+            "turn",
+            "--ready-stable-seconds",
+            "0",
+            "--timeout",
+            "10",
+        ],
+    );
+    assert_eq!(result["completion_source"], "surface", "{result}");
 }
 
 // --- P7: notify, self, list, kill, launch, claude-teams ----------------------------------
@@ -3700,6 +4197,108 @@ fn rex_live_contract_suite() {
         "the reply token {token}: {result}"
     );
     println!("P8.4 multi-line prompt to Claude, guaranteed delivery, reply {token}: ok");
+
+    // PRD-261212-0226-01 P2.1, P2.3: a background subagent keeps `wait-idle --for turn`
+    // waiting after the Main record's turn ends; it ends only after the subagent ends.
+    let addend = 271_828_u64;
+    let launched = (seed + addend).to_string();
+    let prompt = format!(
+        "Use the Agent tool with run_in_background set to true to start one subagent whose \
+         only task is to run the Bash command `sleep 45` and then reply OK. Do not wait \
+         for it. After you start it, reply with only the decimal sum of {seed} and {addend}."
+    );
+    json_payload(
+        &run.cli(&[
+            "prompt",
+            "--target",
+            &claude_name,
+            "--for",
+            "text",
+            "--until",
+            &launched,
+            "--ready-stable-seconds",
+            "0",
+            "--timeout",
+            "180",
+            "--format",
+            "json",
+            &prompt,
+        ]),
+        "prompt claude background subagent",
+    );
+    let watcher = {
+        let rex = run.rex.clone();
+        let claude = claude.clone();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = stop.clone();
+        let handle = std::thread::spawn(move || {
+            // The instant each poll last saw a Subagent record in `working`.
+            let mut last_working: Option<Instant> = None;
+            while !flag.load(std::sync::atomic::Ordering::SeqCst) {
+                let out = Command::new(&rex)
+                    .args([
+                        "--autostart=false",
+                        "block",
+                        "call",
+                        "-b",
+                        &claude,
+                        "program_status",
+                    ])
+                    .stdin(Stdio::null())
+                    .output();
+                if let Ok(out) = out {
+                    let value: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+                    let working = value["records"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|record| !record["id"].is_null() && record["state"] == "working");
+                    if working {
+                        last_working = Some(Instant::now());
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            last_working
+        });
+        (stop, handle)
+    };
+    let result = json_payload(
+        &run.cli(&[
+            "wait-idle",
+            "--target",
+            &claude_name,
+            "--for",
+            "turn",
+            "--timeout",
+            "300",
+            "--format",
+            "json",
+        ]),
+        "wait-idle --for turn background subagent",
+    );
+    let ended = Instant::now();
+    // Right after the wait ends, no Subagent record is `working`.
+    let records = run.rex_json(&["block", "call", "-b", &claude, "program_status"]);
+    watcher.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    let last_working = watcher.1.join().unwrap();
+    assert_eq!(result["completion_source"], "host_state", "{result}");
+    let last_working = last_working.expect("a Subagent record in `working` was seen");
+    assert!(
+        !records["records"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|record| !record["id"].is_null() && record["state"] == "working"),
+        "the wait ended while a subagent works: {records} {result}"
+    );
+    println!(
+        "P2 wait-idle --for turn ended {:.1}s after the last working Subagent record, \
+         after {} ms, host_state {}: ok",
+        ended.duration_since(last_working).as_secs_f64(),
+        result["duration_ms"],
+        result["host_state"]
+    );
 
     // P8.6: kill every created block, then neither `tmux-tools list` nor the Rex block
     // listing shows one.

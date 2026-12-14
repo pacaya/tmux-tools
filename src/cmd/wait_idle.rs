@@ -1,5 +1,5 @@
-use anyhow::{Context, Result};
-use clap::Args;
+use anyhow::{bail, Context, Result};
+use clap::{Args, ValueEnum};
 use regex::Regex;
 use serde::Serialize;
 use std::time::Duration;
@@ -8,8 +8,8 @@ use tmux_tools_core::{
     format::Format,
     host::{self, Host, HostState},
     idle::{
-        bottom_non_blank_lines, resolve_timeout, validate_seconds, wait_for_idle, HostStateGate,
-        IdleConfig, IdleReason, SurfacePatterns, DEFAULT_READY_SCAN_LINES,
+        bottom_non_blank_lines, resolve_timeout, validate_seconds, wait_for_idle, CompletionSource,
+        HostStateGate, IdleConfig, IdleReason, SurfacePatterns, TurnWait, DEFAULT_READY_SCAN_LINES,
         DEFAULT_READY_STABLE_SECONDS,
     },
     names, target,
@@ -39,7 +39,112 @@ pub struct WaitIdleArgs {
     )]
     pub(crate) hint_lines: usize,
     #[command(flatten)]
+    pub(crate) intent: WaitIntentArgs,
+    /// Whether `--idle-seconds` is on the command line, as Clap reports it (set by
+    /// `main`; its default does not count).
+    #[arg(skip)]
+    pub(crate) idle_seconds_given: bool,
+    #[command(flatten)]
     pub(crate) common: CommonArgs,
+}
+
+/// `--for` (PRD-261212-0226-01 P2.2).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum WaitFor {
+    /// Wait for the agent's turn to end.
+    Turn,
+    /// Wait for `--until` to match.
+    Text,
+}
+
+/// The wait intents shared by `wait-idle` and `prompt` (PRD-261212-0226-01 P2.2).
+#[derive(Args, Debug)]
+pub struct WaitIntentArgs {
+    #[arg(long = "for", value_enum, value_name = "turn|text")]
+    pub(crate) wait_for: Option<WaitFor>,
+    /// With `--for turn`: while the host reports no Host state, the regex whose
+    /// debounced match ends the wait. Same syntax as `--until`.
+    #[arg(long, value_name = "REGEX")]
+    pub(crate) fallback_until: Option<String>,
+}
+
+/// The wait options of one `wait-idle` or `prompt` call, as given on the command line.
+pub(crate) struct WaitOptions<'a> {
+    pub wait_for: Option<WaitFor>,
+    pub until: Option<&'a str>,
+    pub fallback_until: Option<&'a str>,
+    pub idle_seconds_given: bool,
+}
+
+impl WaitOptions<'_> {
+    /// P2.5: the combinations refused before any transmission (exit 1). The fallback
+    /// regex is compiled here too, so an invalid one also fails before any send.
+    pub(crate) fn validate(&self) -> Result<Option<Regex>> {
+        match self.wait_for {
+            Some(WaitFor::Turn) if self.until.is_some() => {
+                bail!("--for turn cannot be combined with --until")
+            }
+            Some(WaitFor::Turn) if self.fallback_until.is_some() && self.idle_seconds_given => {
+                bail!("--for turn cannot combine --fallback-until with --idle-seconds")
+            }
+            Some(WaitFor::Text) if self.until.is_none() => bail!("--for text requires --until"),
+            Some(WaitFor::Text) if self.idle_seconds_given => {
+                bail!("--for text cannot be combined with --idle-seconds")
+            }
+            Some(WaitFor::Text) if self.fallback_until.is_some() => {
+                bail!("--for text cannot be combined with --fallback-until")
+            }
+            None if self.fallback_until.is_some() => {
+                bail!("--fallback-until requires --for turn")
+            }
+            _ => {}
+        }
+        Ok(self.fallback_until.map(Regex::new).transpose()?)
+    }
+
+    /// Set how Host state, `--until`, the fallback regex, Readiness, and Idle detection
+    /// end `cfg`'s wait. `began_after_ms` is the submission instant of `prompt`'s settle
+    /// step; `legacy_idle_on_unknown` is the caller's Idle detection without `--for`.
+    pub(crate) fn apply(
+        &self,
+        cfg: &mut IdleConfig,
+        fallback: Option<Regex>,
+        began_after_ms: Option<u64>,
+        legacy_idle_on_unknown: bool,
+    ) {
+        let native_state = host::current().capabilities().native_state;
+        // Host state is read on every poll of a host with `native_state`, for Turn
+        // observation and the ending snapshot (P2.6).
+        cfg.observe_host_state = native_state;
+        match self.wait_for {
+            // P2.3: on every host; Host state decides when it is reported.
+            Some(WaitFor::Turn) => {
+                cfg.host_state = Some(HostStateGate { began_after_ms });
+                cfg.until_decides_alone = false;
+                cfg.idle_on_unknown = self.idle_seconds_given;
+                cfg.turn = Some(TurnWait { fallback });
+            }
+            // P2.4: only the `--until` match or the timeout ends it, on every host.
+            Some(WaitFor::Text) => {
+                cfg.host_state = None;
+                cfg.until_decides_alone = true;
+                cfg.idle_on_unknown = legacy_idle_on_unknown;
+                cfg.turn = None;
+            }
+            // PRD-261107-0825-01 P6.2: Host state takes part on a host with
+            // `native_state` unless `--until` or `--idle-seconds` was given explicitly;
+            // an explicit `--until` alone then decides by itself.
+            None => {
+                let explicit = self.until.is_some() || self.idle_seconds_given;
+                cfg.host_state =
+                    (native_state && !explicit).then_some(HostStateGate { began_after_ms });
+                cfg.until_decides_alone =
+                    native_state && self.until.is_some() && !self.idle_seconds_given;
+                cfg.idle_on_unknown = legacy_idle_on_unknown;
+                cfg.turn = None;
+            }
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -52,25 +157,37 @@ struct WaitIdleJson<'a> {
     idle_for: f64,
     final_capture: &'a str,
     host_state: Option<HostState>,
+    completion_source: CompletionSource,
+}
+
+impl WaitIdleArgs {
+    pub(crate) fn wait_options(&self) -> WaitOptions<'_> {
+        WaitOptions {
+            wait_for: self.intent.wait_for,
+            until: self.until.as_deref(),
+            fallback_until: self.intent.fallback_until.as_deref(),
+            idle_seconds_given: self.idle_seconds_given,
+        }
+    }
 }
 
 pub fn run(args: &WaitIdleArgs) -> Result<()> {
+    let options = args.wait_options();
+    let fallback = options.validate()?;
     let pane = target::resolve_from_common(&args.common)?;
 
     let ready = surface_patterns_for(&pane)?;
-    let cfg = IdleConfig {
+    let mut cfg = IdleConfig {
         idle_seconds: validate_seconds(args.idle_seconds, "idle-seconds")?,
         poll_interval: Duration::from_millis(250),
         timeout: resolve_timeout(args.timeout, "timeout")?,
         surface: ready,
         ready_stable_seconds: validate_seconds(args.ready_stable_seconds, "ready-stable-seconds")?,
         until_regex: args.until.as_deref().map(Regex::new).transpose()?,
-        // `wait-idle` keeps the historical fallback: a quiet `Unknown` capture settles it.
-        idle_on_unknown: true,
-        host_state: host_state_gate(args.until.is_some(), None),
-        until_decides_alone: until_decides_alone(args.until.is_some()),
-        observe_host_state: false,
+        ..IdleConfig::default()
     };
+    // `wait-idle` keeps the historical fallback: a quiet `Unknown` capture settles it.
+    options.apply(&mut cfg, fallback, None, true);
     let outcome = wait_for_idle(&pane, &cfg)?;
 
     match args.common.format {
@@ -107,7 +224,9 @@ pub fn run(args: &WaitIdleArgs) -> Result<()> {
                 duration_ms: outcome.duration.as_millis(),
                 idle_for: outcome.idle_for.as_secs_f64(),
                 final_capture: &outcome.final_capture,
-                host_state: host.host_state(&pane)?,
+                // P2.6: the snapshot that ended the wait, not a new read.
+                host_state: outcome.host_state,
+                completion_source: outcome.source,
             };
             println!("{}", serde_json::to_string(&output)?);
         }
@@ -115,29 +234,6 @@ pub fn run(args: &WaitIdleArgs) -> Result<()> {
     }
 
     Ok(())
-}
-
-/// P6.2: Host state takes part in the wait on a host with `native_state`, unless
-/// `--until` or `--idle-seconds` was given explicitly, which then decides as today.
-/// `began_after_ms` is the submission instant of `prompt`'s settle step.
-pub(crate) fn host_state_gate(
-    until_given: bool,
-    began_after_ms: Option<u64>,
-) -> Option<HostStateGate> {
-    let explicit = until_given || idle_seconds_given();
-    (host::current().capabilities().native_state && !explicit)
-        .then_some(HostStateGate { began_after_ms })
-}
-
-/// P6.2: on a host with `native_state`, an explicit `--until` without an explicit
-/// `--idle-seconds` decides the wait by itself.
-pub(crate) fn until_decides_alone(until_given: bool) -> bool {
-    host::current().capabilities().native_state && until_given && !idle_seconds_given()
-}
-
-/// Whether `--idle-seconds` is on the command line (its default does not count).
-fn idle_seconds_given() -> bool {
-    std::env::args().any(|arg| arg == "--idle-seconds" || arg.starts_with("--idle-seconds="))
 }
 
 /// The resolved surface facts `prompt`/`wait-idle` need: readiness patterns and the
