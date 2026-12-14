@@ -92,18 +92,19 @@ tmux-tools takes Rex Host state from the main record, polls cheaply while Host s
 - **Subagent record:** a `program_status` record that has an `id`.
 - **Resume command:** the `command` array of the block's `program_resume_records` record with `chosen: true`, whether or not Rex trusts it.
 - **Status report:** an OSC 7501 sequence that a tmux-tools wrapper writes for the command it runs.
+- **Host state hold:** a terminal Host state (`idle`, `done`, or `blocked`) holds when every Host state read for the stable time (`--ready-stable-seconds`, default 2.0 s) gives a terminal state with the same start time (on Rex, the Main record's `updated_at`) and no Subagent record is `working`. Any other read starts the hold again. The wait polls during the hold. A wait that times out during the hold reports a timeout.
 
-`CONTEXT.md` is updated: Host state, Turn observation, and Keep-alive wrap name the revised rules; Main record, Subagent record, Resume command, and Status report are minted.
+`CONTEXT.md` is updated: Host state, Turn observation, and Keep-alive wrap name the revised rules; Main record, Subagent record, Resume command, Status report, and Host state hold are minted.
 
 ### P2 — Wait intents and done from the main record
 
 1. Rex Host state, `host_word`, submit confirmation, Turn observation, and the settle step follow PRD-261112-2108-01 P6.2 and P6.6–P6.8. In the shared wait loop, Host state `working` that comes only from a Subagent record does not count as Turn observation.
 2. `wait-idle` and `prompt` gain `--for turn|text` and `--fallback-until <regex>`. Without `--for`, behavior is unchanged (PRD-261107-0825-01 P6.2).
 3. `--for turn` waits for the agent's turn to end, on every host:
-   - Host state `working` keeps the wait. `idle` or `done` ends it. `blocked` ends it and the result reports `blocked`.
+   - Host state `working` keeps the wait. `idle`, `done`, or `blocked` ends it only when it passes the Host state hold (P1). A `blocked` end reports `blocked`. The result's `host_state` is the last read of the hold.
    - When Host state is `null` and no Host state was seen in this wait: with `--fallback-until`, only a debounced match of that regex ends the wait, and a quiet screen never ends it; without it, the Surface's Readiness decides, and an `unknown` screen keeps waiting; with `--idle-seconds`, Idle detection may also end the wait while the screen is `unknown`, never while it is `busy`.
    - After Host state was seen once in a wait, a later `null` keeps the wait. A failed Host state read is an error, not `null`.
-   - In `prompt`, a terminal Host state ends the settle only when the Main record was updated after the send and no Subagent record is `working` (PRD-261112-2108-01 P6.8). A stale terminal state keeps the wait; seeing `working` first is not required.
+   - In `prompt`, a terminal Host state ends the settle only when the Main record was updated after the send, no Subagent record is `working`, and the state passes the Host state hold (PRD-261112-2108-01 P6.8). A stale terminal state keeps the wait; seeing `working` first is not required.
 4. `--for text --until <regex>` ends only on a debounced match of the regex, or the timeout, on every host. Host state neither ends nor extends it.
 5. These combinations exit 1 before any transmission: `--for turn` with `--until`; `--for turn` with both `--fallback-until` and `--idle-seconds`; `--for text` without `--until`, or with `--idle-seconds` or `--fallback-until`; `--fallback-until` without `--for turn`. An option counts as given only when it is on the command line, as Clap reports it, not when it comes from a default.
 6. `--format json` of `wait-idle` and `prompt` reports `completion_source`: `host_state`, `fallback_regex`, `surface`, `screen_idle`, `text`, or `timeout`. `host_state` in the result is the snapshot that ended the wait, not a new read.
@@ -132,8 +133,8 @@ tmux-tools takes Rex Host state from the main record, polls cheaply while Host s
 
 ### P6 — Delivery order and release
 
-1. Delivery order: P2.1–P2.7, then P3, then P4, then P5 and the P6.2 release; P2.8 starts after that release is installed.
-2. The release is the next minor version. README states the Main-record rule, the wait intents (P2.2–P2.6), the Rex poll rule (P2.7), `resume_command`, and the Status report.
+1. Delivery order: P2.1–P2.7, then P3, then P4, then the Host state hold (P1, P2.3), then P5 and the P6.2 release; P2.8 starts after that release is installed.
+2. The release is the next minor version. README states the Main-record rule, the wait intents (P2.2–P2.6), the Host state hold, the Rex poll rule (P2.7), `resume_command`, and the Status report.
 
 ## Codebase fit
 
@@ -156,15 +157,15 @@ None.
 - **Rex calls used** — every call that names a block adds `-s <block id>`; new: `rex block inspect -s <block> <block> --json`; `rex block call -s <block> -b <block> program_resume_records`.
 - **JSON results** — `status --format json` and `kill --format json` gain `resume_command: string[] | null`.
 - **Status report** — OSC 7501 pairs `state=working|done|error`, `app=tmux-tools`, and `msg` (base64 of `exit <rc>`, end reports only), written by the `launch` Keep-alive wrap and the `execute` wrapper on every host.
-- **Wait options** — `wait-idle` and `prompt`: `--for turn|text`, `--fallback-until <regex>`; P2.5 rejections exit 1; JSON gains `completion_source` (P2.6).
+- **Wait options** — `wait-idle` and `prompt`: `--for turn|text`, `--fallback-until <regex>`; P2.5 rejections exit 1; JSON gains `completion_source` (P2.6); every Host state end passes the Host state hold, whose length is `--ready-stable-seconds`.
 - **Skill contract (repository `claude`)** — P2.8.
 
 ## Verification and release
 
 1. The default suite passes. Fake-`rex` cases: a Subagent record in `working` keeps a wait open after the Main record reports `idle`; the wait ends when the Subagent record clears; a background Subagent record after the send neither confirms a submit nor counts as Turn observation; a poll that Host state decides makes no capture and no `size` call; a block in another session is captured, prompted, and killed through `-s`; `resume_command` from an untrusted chosen record; `kill` with a failing resume read still closes the block; the `launch` and `execute` text sent carries the Status report sequences, and a non-zero exit gives `state=error` with `msg` = base64 of `exit <rc>`; `launch --bare` sends no Status report; a one-block lookup calls `rex block inspect` and no `rex ls` or `rex block ls`, and an inspect `not found` for a block id exits 1 in every output format with stderr that names the block id as not found; `api_revision` 36 makes every verb exit 1 with `rex api revision 36 is older than 37` and no `rex` call other than `server status` (`claude-teams` fails open with that reason); `status` with a failing resume read reports `resume_command: null`.
-2. `TMUX_TOOLS_LIVE_REX=1` adds: a Claude pane with a background subagent, where `wait-idle` ends only after the subagent ends; `kill` of a Claude pane reports a `resume_command` that holds `--resume <uuid>`; a `launch` block shows `working`, then `done`, in `program_status`; a pane in another Rex session is captured and killed.
+2. `TMUX_TOOLS_LIVE_REX=1` adds: a Claude pane with a background subagent, where `wait-idle` ends only after the subagent ends; a Claude pane whose background subagent waits on its own background shell job, where `wait-idle --for turn` ends only after the subagent ends in 10 of 10 runs; `kill` of a Claude pane reports a `resume_command` that holds `--resume <uuid>`; a `launch` block shows `working`, then `done`, in `program_status`; a pane in another Rex session is captured and killed.
 3. Live checks before release: on Herdr, a `launch` pane reports `working`, then `done` when `hc get` gives `app`, and its launch text carries no Status report otherwise; on Orca, the result is recorded in README (status shown, or ignored without visible text); on tmux, the Status report leaves no visible text in `capture`.
-4. Fake-host cases for P2: the same screen match during `working` ends `--for text` but not `--for turn`; `done` without the text does not end `--for text`; a `null` host with `--fallback-until` ends on the regex and a quiet screen without it times out; Host state followed by `null` keeps the wait; a failed status read errors; each P2.5 combination exits 1 before any send; calls without `--for` behave as before; `completion_source` and `host_state` come from the ending snapshot; an older wrapper `working` keeps a wait and an older `done` does not end it; a wrapper `done` written after the send gives `submit: accepted`, is not a Turn observation, and does not make delivery guaranteed; a spawn with only `REX_BLOCK` set lands in the calling block's session.
+4. Fake-host cases for P2: the same screen match during `working` ends `--for text` but not `--for turn`; `done` without the text does not end `--for text`; a `null` host with `--fallback-until` ends on the regex and a quiet screen without it times out; Host state followed by `null` keeps the wait; a failed status read errors; each P2.5 combination exits 1 before any send; calls without `--for` behave as before; `completion_source` and `host_state` come from the ending snapshot; an older wrapper `working` keeps a wait and an older `done` does not end it; a wrapper `done` written after the send gives `submit: accepted`, is not a Turn observation, and does not make delivery guaranteed; a spawn with only `REX_BLOCK` set lands in the calling block's session; Host state hold: a fake-`rex` read sequence that replays a subagent's background job end (Main `working` and a Subagent record `working`; one read of only Main `done`; Main and Subagent `working`; Main `done` held) ends `--for turn`, a wait without `--for`, and the `prompt` settle only on the held final `done`; a terminal state that holds ends the wait after the stable time and not before; a changed Main `updated_at` during the hold starts it again; `--ready-stable-seconds 0` ends on the first terminal read.
 5. A driven claude-cli run and a codex-researcher run on Rex complete with the P2.8 command lines, and the same skill text runs on tmux.
 
 Rollback is reverting the release and the skill commit.
