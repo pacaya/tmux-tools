@@ -1,0 +1,7 @@
+{
+  "implementation_revision": "70faf7b448974559745489e9800461b20999fca8",
+  "issue": "tmux-tools:ISSUE-261214-2041-01",
+  "landed_revision": "4dae522df236f7ff896656c84f4d39989b7a2766",
+  "receipt_id": "receipt-20261214T2205Z",
+  "schema": "planning-contracts.landing-binding.v1"
+}
