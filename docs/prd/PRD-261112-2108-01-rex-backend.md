@@ -172,8 +172,8 @@ Under Rex, panes that `tmux-tools` creates do not show in the Rex app and get no
 3. `prompt` sends the text with `rex api call block.event` (event type `paste`, payload `text`), then `rex send-key -b <block> enter`.
 4. Delivery (PRD-260918-0323-01 P1) is guaranteed when `modes` reports mode 2004 on before the send. A multi-line prompt to a block without mode 2004 on is refused before any transmission; other prompts to such a block are sent as unavailable delivery.
 5. When `api_revision` from `rex server status --json` is below 37, every verb on the Rex host exits 1, with no `rex` call other than `rex server status`, and stderr `rex api revision <n> is older than 37`. There is no fallback for an older server. The `claude-teams` Launcher keeps its fail-open start (PRD-261108-0447-01 P2.7), with `<reason>` `rex api revision <n> is older than 37`. A revision of 37 or above is accepted.
-6. `submit` is `confirmed` when the main record's state before the send did not map (P6.2) to `working`, and after the send the main record has `updated_at` after the send and a state that maps (P6.2) to `working`, `done`, or `blocked`; a raw `error` main record therefore confirms. A subagent record and a record with `app=tmux-tools` (PRD-261212-0226-01 P5.3) never confirm. Otherwise `submit` is `accepted`. No event stream is read.
-7. A main record with `updated_at` after the send is a Turn observation, also when its state is not `working`. A subagent record and a record with `app=tmux-tools` are not a Turn observation.
+6. `submit` is `confirmed` when the main record's state before the send did not map (P6.2) to `working`, and after the send the main record has `updated_at` after the send and a state that maps (P6.2) to `working`, `done`, or `blocked`; a raw `error` main record therefore confirms. A subagent record never confirms. Otherwise `submit` is `accepted`. No event stream is read.
+7. A main record with `updated_at` after the send is a Turn observation, also when its state is not `working`. A subagent record is not a Turn observation.
 8. In the settle step of `prompt`, a Host state ends the settle only when the main record has `updated_at` after the send, no subagent record is `working`, and the state passes the Host state hold (PRD-261212-0226-01 P1). An older `idle` or `done` main record never ends the settle.
 
 ### P7 — notify, self, list, kill, launch
@@ -182,7 +182,7 @@ Under Rex, panes that `tmux-tools` creates do not show in the Rex app and get no
 2. `self --format json` reports `host: "rex"`. `driven` is true when a live record holds `REX_BLOCK`.
 3. `list` rows on Rex: `pane` is the block id, `session` is the Rex session id, and `status` is `running`, `dead`, or `unknown` (P4.3); rows gain no `window` key. In a result that already carries a `window` value (`status`, `spawn-agent`, `launch`), it is the Rex window id. Every `--format json` key that the result has on tmux and that has no Rex source is `null` (the PRD-261107-0825-01 P9.13 rule).
 4. `kill` resolves the name, applies the self-pane refusal and the Ownership check, runs `rex block close <block>`, and then deletes the record. A `not_found` result counts as success.
-5. `launch` runs the Keep-alive wrap `(<command>); exec $SHELL`, with the Status reports of PRD-261212-0226-01 P5 before and after the command. `--bare` runs the command with no wrap, so the block closes when the command exits.
+5. `launch` runs the Keep-alive wrap `(<command>); exec $SHELL`. `--bare` runs the command with no wrap, so the block closes when the command exits.
 6. `claude-teams` sets up a Team on host `rex` per PRD-261115-0921-01: the Leader handle is `REX_BLOCK`, and without it the Launcher fails open per PRD-261108-0447-01 P2.7 with `<reason>` `REX_BLOCK is unset` (PRD-261115-0921-01 P2.2). The tmux, Orca, and Herdr Launcher paths do not change.
 
 ### P8 — Contract tests
