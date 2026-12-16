@@ -2,7 +2,7 @@
 id: ISSUE-261216-0520-01
 kind: issue
 category: bug
-status: in-progress
+status: in-review
 claimed_by: implement-issue@agentmac
 claimed_at: 2026-12-16T08:07:44Z
 brief_contract: agent-brief.v3
