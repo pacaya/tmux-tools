@@ -1,0 +1,86 @@
+{
+  "approval_id": "accepted-20261214T083000Z",
+  "approval_object": "approval.json",
+  "approval_sha256": "2c4b9129ffd44771d97f20e030605da92e8ad1f112cb960a6a955f4998cf3cbe",
+  "entries": [
+    {
+      "approved_revision": "72a15cba6943966e91d12f24b1aca704c9eaab19",
+      "bytes": 8055,
+      "object": "objects/7485a18a63e79877d181857f78c2bd5667ff7303b84f6b5a3d7cc7f283a4d8df.md",
+      "origin": {
+        "path": "docs/issues/ISSUE-261212-0825-01-wait-intents-main-record.md",
+        "repository": "tmux-tools",
+        "revision": "785b7044a6b85fefdd00838bafd21458b51f610d"
+      },
+      "role": "issue",
+      "sha256": "7485a18a63e79877d181857f78c2bd5667ff7303b84f6b5a3d7cc7f283a4d8df",
+      "target": "tmux-tools:ISSUE-261212-0825-01"
+    },
+    {
+      "approved_revision": "1f41eda8db269f5fc12a77ef08b0ed951df348ea",
+      "bytes": 1391,
+      "object": "objects/a6e99183d80d1737618b27c663456f57246d7511b786d4ae70157a904753b9c4.md",
+      "origin": {
+        "path": "docs/prd/PRD-261107-0825-01-host-backends-and-orca.md",
+        "repository": "tmux-tools",
+        "revision": "785b7044a6b85fefdd00838bafd21458b51f610d"
+      },
+      "role": "source",
+      "sha256": "a6e99183d80d1737618b27c663456f57246d7511b786d4ae70157a904753b9c4",
+      "target": "tmux-tools:PRD-261107-0825-01#p6-host-state"
+    },
+    {
+      "approved_revision": "1f41eda8db269f5fc12a77ef08b0ed951df348ea",
+      "bytes": 2308,
+      "object": "objects/4d5b12b07f1a9c096134dbde3227de3dcf28d356d8c10c39c6b1b8611f565447.md",
+      "origin": {
+        "path": "docs/prd/PRD-261112-2108-01-rex-backend.md",
+        "repository": "tmux-tools",
+        "revision": "785b7044a6b85fefdd00838bafd21458b51f610d"
+      },
+      "role": "source",
+      "sha256": "4d5b12b07f1a9c096134dbde3227de3dcf28d356d8c10c39c6b1b8611f565447",
+      "target": "tmux-tools:PRD-261112-2108-01#p6-state"
+    },
+    {
+      "approved_revision": "1f41eda8db269f5fc12a77ef08b0ed951df348ea",
+      "bytes": 1153,
+      "object": "objects/70a4f41841d4e42d5dac0a2857b1e8a7ca51d3b1ea5c18c54778e8645d3c4ef3.md",
+      "origin": {
+        "path": "docs/prd/PRD-261212-0226-01-rex-follow-ups.md",
+        "repository": "tmux-tools",
+        "revision": "785b7044a6b85fefdd00838bafd21458b51f610d"
+      },
+      "role": "source",
+      "sha256": "70a4f41841d4e42d5dac0a2857b1e8a7ca51d3b1ea5c18c54778e8645d3c4ef3",
+      "target": "tmux-tools:PRD-261212-0226-01#contracts"
+    },
+    {
+      "approved_revision": "1f41eda8db269f5fc12a77ef08b0ed951df348ea",
+      "bytes": 588,
+      "object": "objects/be75b42e0d4536ddd90718a2e837ad23940eda634f8118c8f0eb03b33426c6c1.md",
+      "origin": {
+        "path": "docs/prd/PRD-261212-0226-01-rex-follow-ups.md",
+        "repository": "tmux-tools",
+        "revision": "785b7044a6b85fefdd00838bafd21458b51f610d"
+      },
+      "role": "source",
+      "sha256": "be75b42e0d4536ddd90718a2e837ad23940eda634f8118c8f0eb03b33426c6c1",
+      "target": "tmux-tools:PRD-261212-0226-01#p1-definitions"
+    },
+    {
+      "approved_revision": "1f41eda8db269f5fc12a77ef08b0ed951df348ea",
+      "bytes": 3089,
+      "object": "objects/c848e9df9e2ee9532bbfa7f54d026f681de1904cbc0db8fb52490f57fdd3e89f.md",
+      "origin": {
+        "path": "docs/prd/PRD-261212-0226-01-rex-follow-ups.md",
+        "repository": "tmux-tools",
+        "revision": "785b7044a6b85fefdd00838bafd21458b51f610d"
+      },
+      "role": "source",
+      "sha256": "c848e9df9e2ee9532bbfa7f54d026f681de1904cbc0db8fb52490f57fdd3e89f",
+      "target": "tmux-tools:PRD-261212-0226-01#p2-done"
+    }
+  ],
+  "schema": "planning-contracts.bundle.v1"
+}

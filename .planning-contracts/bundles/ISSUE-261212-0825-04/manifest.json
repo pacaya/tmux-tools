@@ -1,0 +1,60 @@
+{
+  "approval_id": "accepted-20261214T1036Z",
+  "approval_object": "approval.json",
+  "approval_sha256": "e0f82bf71c8e1278eae444156a2b3bd3e61e71c2eb5c318eede117e132d05080",
+  "entries": [
+    {
+      "approved_revision": "b76e119941cbc72c6ac1096e48465bd234f282d7",
+      "bytes": 4286,
+      "object": "objects/96975ff6d766bade5fc08689c698aa53715d642051490798588cc76fd5de1be6.md",
+      "origin": {
+        "path": "docs/issues/ISSUE-261212-0825-04-resume-command.md",
+        "repository": "tmux-tools",
+        "revision": "b86ce0cd717d659710941d8ecbc8283e27d8a06d"
+      },
+      "role": "issue",
+      "sha256": "96975ff6d766bade5fc08689c698aa53715d642051490798588cc76fd5de1be6",
+      "target": "tmux-tools:ISSUE-261212-0825-04"
+    },
+    {
+      "approved_revision": "21435b3d74becb75d80446ffeee3f7d8b41804f4",
+      "bytes": 1153,
+      "object": "objects/70a4f41841d4e42d5dac0a2857b1e8a7ca51d3b1ea5c18c54778e8645d3c4ef3.md",
+      "origin": {
+        "path": "docs/prd/PRD-261212-0226-01-rex-follow-ups.md",
+        "repository": "tmux-tools",
+        "revision": "b86ce0cd717d659710941d8ecbc8283e27d8a06d"
+      },
+      "role": "source",
+      "sha256": "70a4f41841d4e42d5dac0a2857b1e8a7ca51d3b1ea5c18c54778e8645d3c4ef3",
+      "target": "tmux-tools:PRD-261212-0226-01#contracts"
+    },
+    {
+      "approved_revision": "21435b3d74becb75d80446ffeee3f7d8b41804f4",
+      "bytes": 588,
+      "object": "objects/be75b42e0d4536ddd90718a2e837ad23940eda634f8118c8f0eb03b33426c6c1.md",
+      "origin": {
+        "path": "docs/prd/PRD-261212-0226-01-rex-follow-ups.md",
+        "repository": "tmux-tools",
+        "revision": "b86ce0cd717d659710941d8ecbc8283e27d8a06d"
+      },
+      "role": "source",
+      "sha256": "be75b42e0d4536ddd90718a2e837ad23940eda634f8118c8f0eb03b33426c6c1",
+      "target": "tmux-tools:PRD-261212-0226-01#p1-definitions"
+    },
+    {
+      "approved_revision": "21435b3d74becb75d80446ffeee3f7d8b41804f4",
+      "bytes": 428,
+      "object": "objects/35f9fbd4bf57210021b9f7f12aa9d503b2bccfc71fe8a17cad38578754cf492f.md",
+      "origin": {
+        "path": "docs/prd/PRD-261212-0226-01-rex-follow-ups.md",
+        "repository": "tmux-tools",
+        "revision": "b86ce0cd717d659710941d8ecbc8283e27d8a06d"
+      },
+      "role": "source",
+      "sha256": "35f9fbd4bf57210021b9f7f12aa9d503b2bccfc71fe8a17cad38578754cf492f",
+      "target": "tmux-tools:PRD-261212-0226-01#p4-resume"
+    }
+  ],
+  "schema": "planning-contracts.bundle.v1"
+}

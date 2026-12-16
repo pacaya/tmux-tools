@@ -28,6 +28,11 @@ A terminal's `on_send` (set by a test) is applied by `send` after the text goes 
 `turn` adds to the turn, `status` sets the status word with `status_ms` now, `rewrite`
 replaces its whole history, `append` adds lines to its history, `complete` sets the
 `complete` value later reads report, `how` sets the `how` value later reads report. A terminal whose status word is `blocked` refuses `send`.
+
+A terminal's `status_seq` (set by a test) replays status words: each `get` of it after
+its first `read` (so a wait's polls, not the target lookup) takes the first word as its
+status word (with `status_ms` now when the word changes) before it answers; when the list
+is empty, the status word stays.
 """
 import json
 import os
@@ -193,10 +198,20 @@ if command == ["ls"]:
     answer({"terminals": rows, "hidden_finished": 0})
 
 if command == ["get"]:
-    answer(full(find(positional[0])))
+    terminal = find(positional[0])
+    if terminal.get("status_seq") and terminal.get("was_read"):
+        word = terminal["status_seq"].pop(0)
+        if word != terminal.get("status"):
+            terminal["status"] = word
+            terminal["status_ms"] = now_ms()
+        save(state)
+    answer(full(terminal))
 
 if command == ["read"]:
     terminal = find(positional[0])
+    if terminal.get("status_seq") and not terminal.get("was_read"):
+        terminal["was_read"] = True
+        save(state)
     lines = terminal["lines"]
     if terminal.get("visible") is not None:
         count = int(options.get("--lines", "0")) or terminal["visible"]

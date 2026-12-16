@@ -3,7 +3,8 @@
 //!
 //! A pane is a Rex block, addressed by its block id `block:<uuid>`. The calling pane is
 //! the block named by `REX_BLOCK`. Every call passes `--autostart=false`, and `-S
-//! "$REX_SERVER"` when `REX_SERVER` is set (P2.3). Rex cannot store custom data on a
+//! "$REX_SERVER"` when `REX_SERVER` is set; every call that names a block also passes
+//! `-s <block id>`, so a block in another Rex session is reached (P2.3). Rex cannot store custom data on a
 //! block, so the Pane registration is a Pane record ([`crate::registry`]) under the
 //! server's `instance_id`, in a server directory published atomically with its
 //! `server-address` (P4.1).
@@ -22,8 +23,9 @@ use crate::host::history_mark;
 use crate::host::orca::keys;
 use crate::host::{
     CaptureRange, Delivery, HistoryProbe, HistorySince, Host, HostCapabilities, HostPort,
-    HostState, ListScope, PaneDescription, PaneListing, PaneSummary, RegistrationKey,
-    ScreenCapture, SelectionSource, SplitDirection, Submission, Unsupported, WindowHome,
+    HostState, HostStateReading, ListScope, PaneDescription, PaneListing, PaneSummary,
+    RegistrationKey, ScreenCapture, SelectionSource, SplitDirection, Submission, Unsupported,
+    WindowHome,
 };
 use crate::layout::{Registration, WindowGeometry};
 use crate::names::{self, Registered};
@@ -40,8 +42,8 @@ pub const TMUX_TOOLS_REX_SESSION: &str = "TMUX_TOOLS_REX_SESSION";
 
 /// A Rex label holds at most 128 characters (P3.4).
 const LABEL_CHARS: usize = 128;
-/// The lowest `api_revision` with which `prompt` works (P6.5).
-const PROMPT_API_REVISION: u64 = 12;
+/// The lowest `api_revision` the Rex backend works with, for every verb (P6.5).
+const API_REVISION_FLOOR: u64 = 37;
 /// How long the address check of another server directory may run (P4.1).
 const ADDRESS_CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 /// The P4.1 address check of another server directory.
@@ -123,16 +125,21 @@ enum Ran {
 #[derive(Clone, Debug)]
 struct Status {
     instance_id: String,
-    api_revision: u64,
 }
 
-/// One block of a listing, with its session and window.
+/// One block of a listing, with its session.
 #[derive(Clone, Debug)]
 struct Block {
     block_id: String,
     label: String,
     session_id: String,
+}
+
+/// One block as `rex block inspect` reports it (PRD-261212-0226-01 P3.2).
+struct Inspected {
+    session_id: String,
     window_id: Option<String>,
+    /// The answer's `block` object.
     raw: Value,
 }
 
@@ -168,6 +175,8 @@ struct Checked {
 /// One `program_status` record: its Host state (P6.2), raw state word, and time.
 #[derive(Clone, Debug)]
 struct StatusRecord {
+    /// Whether the record has an `id`: a Subagent record, not the Main record.
+    subagent: bool,
     state: String,
     updated_ms: Option<u64>,
     /// `updated_at` at full precision, in nanoseconds since the Unix epoch.
@@ -209,7 +218,8 @@ struct Pending {
 
 impl Pending {
     fn observe(&mut self, records: &[StatusRecord]) {
-        for record in records {
+        // P6.6, P6.7: only the Main record confirms or is a Turn observation.
+        for record in records.iter().filter(|record| !record.subagent) {
             if !record.updated_ms.is_some_and(|ms| ms > self.sent_ms) {
                 continue;
             }
@@ -353,7 +363,8 @@ impl RexHost {
         )
     }
 
-    /// `rex server status --json`, read once per invocation (P2.4–P2.5).
+    /// `rex server status --json`, read once per invocation (P2.4–P2.5). A server below
+    /// `api_revision` 37 is an error (P6.5).
     fn status(&self) -> Result<&Status> {
         let status = self.status.get_or_init(|| {
             let answer = self
@@ -368,13 +379,17 @@ impl RexHost {
                     )
                 })?
                 .to_owned();
-            Ok(Status {
-                instance_id,
-                api_revision: answer
-                    .get("api_revision")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0),
-            })
+            let api_revision = answer
+                .get("api_revision")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            // P6.5: an older server ends every verb; there is no fallback.
+            if api_revision < API_REVISION_FLOOR {
+                return Err(format!(
+                    "rex api revision {api_revision} is older than {API_REVISION_FLOOR}"
+                ));
+            }
+            Ok(Status { instance_id })
         });
         status.as_ref().map_err(|message| anyhow!("{message}"))
     }
@@ -443,28 +458,57 @@ impl RexHost {
                     block_id: str_field(block, "block_id")?.to_owned(),
                     label: str_field(block, "label").unwrap_or_default().to_owned(),
                     session_id: session.to_owned(),
-                    window_id: str_field(block, "window_id").map(str::to_owned),
-                    raw: block.clone(),
                 })
             })
             .collect())
     }
 
-    /// The session of `block`, from a listing; an error when no session lists it.
+    /// `rex block inspect -s <block> <block> --json` (PRD-261212-0226-01 P3.2): the
+    /// block's session and window; `None` when Rex answers `not found`.
+    fn inspect(&self, block: &str) -> Result<Option<Inspected>> {
+        let answer = match self.call_json(&["block", "inspect", "-s", block, block, "--json"]) {
+            Ok(answer) => answer,
+            Err(error)
+                if error
+                    .downcast_ref::<RexError>()
+                    .is_some_and(RexError::not_found) =>
+            {
+                return Ok(None)
+            }
+            Err(error) => return Err(error),
+        };
+        let session_id = str_field(&answer, "session_id")
+            .ok_or_else(|| NoAnswer(format!("rex block inspect {block} answered no session_id")))?
+            .to_owned();
+        let raw = answer
+            .get("block")
+            .cloned()
+            .unwrap_or_else(|| json!({"block_id": block}));
+        Ok(Some(Inspected {
+            session_id,
+            window_id: str_field(&raw, "window_id").map(str::to_owned),
+            raw,
+        }))
+    }
+
+    /// The block `block`; an error that names it as not found when no session has it.
+    fn inspected(&self, block: &str) -> Result<Inspected> {
+        self.inspect(block)?
+            .ok_or_else(|| anyhow!("rex block {block} not found"))
+    }
+
+    /// The session of `block` (P3.2); an error when no session has it.
     fn session_of_block(&self, block: &str) -> Result<String> {
-        self.listing()?
-            .find(block)
-            .map(|block| block.session_id.clone())
-            .ok_or_else(|| anyhow!("rex lists no block {block}"))
+        Ok(self.inspected(block)?.session_id)
     }
 
     // --- Block calls ------------------------------------------------------------------
 
     fn block_call(&self, block: &str, method: &str) -> Result<Value> {
-        self.call_json(&["block", "call", "-b", block, method])
+        self.call_json(&["block", "call", "-s", block, "-b", block, method])
     }
 
-    /// `rows` and `columns` of `rex block call -b <block> size`.
+    /// `rows` and `columns` of `rex block call -s <block> -b <block> size`.
     fn size(&self, block: &str) -> Result<(usize, u64)> {
         let size = self.block_call(block, "size")?;
         Ok((
@@ -473,7 +517,7 @@ impl RexHost {
         ))
     }
 
-    /// `rex block call -b <block> modes`: whether the alternate screen is on, and the
+    /// `rex block call -s <block> -b <block> modes`: whether the alternate screen is on, and the
     /// set modes by number.
     fn modes(&self, block: &str) -> Result<(bool, HashSet<u64>)> {
         let modes = self.block_call(block, "modes")?;
@@ -501,6 +545,7 @@ impl RexHost {
             .filter_map(|record| {
                 let updated_ns = str_field(record, "updated_at").and_then(rfc3339_ns);
                 Some(StatusRecord {
+                    subagent: record.get("id").is_some_and(|id| !id.is_null()),
                     state: str_field(record, "state")?.to_owned(),
                     updated_ms: updated_ns.map(|ns| (ns / 1_000_000) as u64),
                     updated_ns,
@@ -515,17 +560,43 @@ impl RexHost {
         Ok(records)
     }
 
-    /// P6.2: the record with the newest `updated_at`, compared at full precision.
-    fn newest_record(&self, block: &str) -> Result<Option<StatusRecord>> {
-        Ok(self
-            .status_records(block)?
-            .into_iter()
-            .max_by_key(|record| record.updated_ns.unwrap_or(0)))
+    /// P6.2: the Main record (no `id`); of several, the newest by `updated_at` at full
+    /// precision.
+    fn main_record(records: &[StatusRecord]) -> Option<&StatusRecord> {
+        records
+            .iter()
+            .filter(|record| !record.subagent)
+            .max_by_key(|record| record.updated_ns.unwrap_or(0))
     }
 
-    /// `rex capture -b <block>` in text format, as lines.
+    /// P6.2: the Host state of `block`. Any Subagent record in `working` makes it
+    /// `working`; otherwise the Main record maps it, and no Main record is `null`. The
+    /// time is the Main record's `updated_at`.
+    fn reading(&self, block: &str) -> Result<Option<HostStateReading>> {
+        let records = self.status_records(block)?;
+        let main = Self::main_record(&records);
+        let main_state = main.and_then(StatusRecord::host_state);
+        let began_ms = main.and_then(|record| record.updated_ms);
+        if records
+            .iter()
+            .any(|record| record.subagent && record.state == "working")
+        {
+            return Ok(Some(HostStateReading {
+                state: HostState::Working,
+                began_ms,
+                from_subagent: main_state != Some(HostState::Working),
+            }));
+        }
+        Ok(main_state.map(|state| HostStateReading {
+            state,
+            began_ms,
+            from_subagent: false,
+        }))
+    }
+
+    /// `rex capture -s <block> -b <block>` in text format, as lines.
     fn capture_lines(&self, block: &str) -> Result<Vec<String>> {
-        let stdout = self.call(&["capture", "-b", block])?;
+        let stdout = self.call(&["capture", "-s", block, "-b", block])?;
         Ok(String::from_utf8_lossy(&stdout)
             .lines()
             .map(str::to_owned)
@@ -537,7 +608,7 @@ impl RexHost {
         if text.is_empty() {
             return Ok(());
         }
-        self.call(&["send", "-b", block, "--", text])?;
+        self.call(&["send", "-s", block, "-b", block, "--", text])?;
         Ok(())
     }
 
@@ -650,8 +721,8 @@ impl RexHost {
         }
     }
 
-    /// Every record of this server after the P4.3 check against `listing`. Dead
-    /// records and orphan reservations are deleted; they stay in the answer once.
+    /// Every record of this server after the P4.3 check against the `list` listing.
+    /// Dead records and orphan reservations are deleted; they stay in the answer once.
     fn checked_records(&self) -> Result<(Listing, Vec<Checked>)> {
         let (instance_id, _) = self.server_dir()?;
         let records = registry::load_all(Host::Rex, &instance_id)?;
@@ -660,21 +731,60 @@ impl RexHost {
         let mut checked = Vec::new();
         for (record, age) in records {
             let check = registry::check(&record, &listed, listing.complete, age);
-            if matches!(
-                check,
-                RecordCheck::Settled(PaneLiveness::Dead | PaneLiveness::OrphanReservation)
-            ) {
-                match registry::load(Host::Rex, &instance_id, &record.name)? {
-                    Some(current) if current == record => {
-                        registry::delete(Host::Rex, &instance_id, &record.name)?;
-                    }
-                    Some(_) => continue,
-                    None => {}
-                }
+            if let Some(checked_record) = self.settle(&instance_id, record, check)? {
+                checked.push(checked_record);
             }
-            checked.push(Checked { record, check });
         }
         Ok((listing, checked))
+    }
+
+    /// The records of this server for which `wanted` holds, each checked with the
+    /// one-block lookup of its block (PRD-261212-0226-01 P3.2): a `not found` answer
+    /// makes it `dead`, and any other failure is an incomplete listing for that name.
+    /// Dead records and orphan reservations are deleted; they stay in the answer once.
+    fn looked_up_records(&self, wanted: impl Fn(&PaneRecord) -> bool) -> Result<Vec<Checked>> {
+        let (instance_id, _) = self.server_dir()?;
+        let mut checked = Vec::new();
+        for (record, age) in registry::load_all(Host::Rex, &instance_id)? {
+            if !wanted(&record) {
+                continue;
+            }
+            let check = match record.handle.as_deref() {
+                Some(handle) => match self.inspect(handle) {
+                    Ok(Some(_)) => RecordCheck::Settled(PaneLiveness::Live),
+                    Ok(None) => RecordCheck::Settled(PaneLiveness::Dead),
+                    Err(_) => RecordCheck::Unlisted,
+                },
+                None => registry::check(&record, &HashSet::new(), true, age),
+            };
+            if let Some(checked_record) = self.settle(&instance_id, record, check)? {
+                checked.push(checked_record);
+            }
+        }
+        Ok(checked)
+    }
+
+    /// Delete `record` when `check` settles it as dead or an orphan reservation and the
+    /// file still holds it; `None` when another invocation replaced it meanwhile.
+    fn settle(
+        &self,
+        instance_id: &str,
+        record: PaneRecord,
+        check: RecordCheck,
+    ) -> Result<Option<Checked>> {
+        if matches!(
+            check,
+            RecordCheck::Settled(PaneLiveness::Dead | PaneLiveness::OrphanReservation)
+        ) {
+            match registry::load(Host::Rex, instance_id, &record.name)? {
+                Some(current) if current == record => {
+                    registry::delete(Host::Rex, instance_id, &record.name)?;
+                }
+                Some(_) => return Ok(None),
+                None => {}
+            }
+        }
+        Ok(Some(Checked { record, check }))
     }
 
     /// The record whose handle is `block`, without a listing check.
@@ -826,10 +936,10 @@ impl RexHost {
         self.write_record(&record)
     }
 
-    /// `rex block rename <block> -- <label>`: `--` keeps a label that starts with `-`
-    /// from being read as a flag. A block already gone counts as renamed.
+    /// `rex block rename -s <block> <block> -- <label>`: `--` keeps a label that starts
+    /// with `-` from being read as a flag. A block already gone counts as renamed.
     fn rename_block(&self, block: &str, label: &str) -> Result<()> {
-        match self.call(&["block", "rename", block, "--", label]) {
+        match self.call(&["block", "rename", "-s", block, block, "--", label]) {
             Ok(_) => Ok(()),
             Err(error)
                 if error
@@ -842,9 +952,10 @@ impl RexHost {
         }
     }
 
-    /// `rex block close <block>`; a block already gone counts as closed (P7.4).
+    /// `rex block close -s <block> <block>`; a block already gone counts as closed
+    /// (P7.4).
     fn close_block(&self, block: &str) -> Result<()> {
-        match self.call(&["block", "close", block]) {
+        match self.call(&["block", "close", "-s", block, block]) {
             Ok(_) => Ok(()),
             Err(error)
                 if error
@@ -1180,17 +1291,13 @@ impl HostPort for RexHost {
             Some(pane) => pane.to_owned(),
             None => self.calling_block()?,
         };
-        let listing = self.listing()?;
-        let listed = listing.find(&block);
+        // PRD-261212-0226-01 P3.2: one block inspect; a block no session has fails.
+        let inspected = self.inspected(&block)?;
         let registered = self.read_registration(&block)?;
         let summary = PaneSummary {
-            session: listed
-                .map(|block| block.session_id.clone())
-                .unwrap_or_default(),
+            session: inspected.session_id.clone(),
             window_index: String::new(),
-            window_name: listed
-                .and_then(|block| block.window_id.clone())
-                .unwrap_or_default(),
+            window_name: inspected.window_id.clone().unwrap_or_default(),
             pane_index: String::new(),
             pane_id: block.clone(),
             name: registered.name,
@@ -1199,17 +1306,14 @@ impl HostPort for RexHost {
             launched_at: registered.launched_at,
             cwd: registered.cwd,
         };
-        let raw = listed
-            .map(|block| block.raw.clone())
-            .unwrap_or_else(|| json!({"block_id": block}));
         Ok(PaneDescription {
-            raw: format!("{}\n", serde_json::to_string(&raw)?),
+            raw: format!("{}\n", serde_json::to_string(&inspected.raw)?),
             summary: Ok(summary),
         })
     }
 
     fn pane_exists(&self, pane: &str) -> Result<bool> {
-        Ok(self.listing()?.find(pane).is_some())
+        Ok(self.inspect(pane)?.is_some())
     }
 
     fn capture(&self, pane: &str, range: CaptureRange) -> Result<String> {
@@ -1347,7 +1451,7 @@ impl HostPort for RexHost {
     }
 
     fn pane_names(&self) -> Result<Vec<(String, String)>> {
-        let (_, checked) = self.checked_records()?;
+        let checked = self.looked_up_records(|_| true)?;
         Ok(checked
             .into_iter()
             .filter(|checked| checked.check == RecordCheck::Settled(PaneLiveness::Live))
@@ -1425,7 +1529,33 @@ impl HostPort for RexHost {
     }
 
     fn host_word(&self, pane: &str) -> Result<Option<String>> {
-        Ok(self.newest_record(pane)?.map(|record| record.state))
+        // P6.2: the Main record's raw `state`, or `working` when a Subagent record
+        // decided.
+        let records = self.status_records(pane)?;
+        if records
+            .iter()
+            .any(|record| record.subagent && record.state == "working")
+        {
+            return Ok(Some("working".to_owned()));
+        }
+        Ok(Self::main_record(&records).map(|record| record.state.clone()))
+    }
+
+    fn resume_command(&self, pane: &str) -> Option<Vec<String>> {
+        // PRD-261212-0226-01 P1, P4.1: the `command` of the record with `chosen: true`,
+        // trusted or not; no chosen record or a failed read is `None`.
+        let answer = self.block_call(pane, "program_resume_records").ok()?;
+        let chosen = answer
+            .get("records")?
+            .as_array()?
+            .iter()
+            .find(|record| record.get("chosen").and_then(Value::as_bool) == Some(true))?;
+        chosen
+            .get("command")?
+            .as_array()?
+            .iter()
+            .map(|word| word.as_str().map(str::to_owned))
+            .collect()
     }
 
     fn refuses_unguaranteed_multiline(&self) -> bool {
@@ -1433,11 +1563,10 @@ impl HostPort for RexHost {
     }
 
     fn find_registered(&self, name: &str) -> Result<Option<String>> {
-        let (_, checked) = self.checked_records()?;
-        for Checked { record, check } in checked {
-            if record.name != name {
-                continue;
-            }
+        // PRD-261212-0226-01 P3.2: the check of one registered name is one block
+        // inspect, not a listing.
+        let checked = self.looked_up_records(|record| record.name == name)?;
+        if let Some(Checked { record, check }) = checked.into_iter().next() {
             return match check {
                 RecordCheck::Settled(PaneLiveness::Live) => Ok(record.handle),
                 RecordCheck::Settled(_) => Ok(None),
@@ -1469,18 +1598,26 @@ impl HostPort for RexHost {
             }),
             None => None,
         };
-        // P3.1: the target block's session, else `REX_SESSION`, else
-        // `TMUX_TOOLS_REX_SESSION`.
-        let session = match target {
-            Some(target) => self.session_of_block(target)?,
-            None => env_value(REX_SESSION)
-                .or_else(|| env_value(TMUX_TOOLS_REX_SESSION))
-                .ok_or_else(|| {
-                    anyhow!(
-                        "no Rex session for the new block: {REX_SESSION} and \
-                         {TMUX_TOOLS_REX_SESSION} are unset; pass --target or set one of them"
-                    )
-                })?,
+        // P3.1: for a new window, the target block's session, else `REX_SESSION`, else
+        // `TMUX_TOOLS_REX_SESSION`, else the calling block's session.
+        // A split lands in its anchor's session, so that is the session P4.4 recovery
+        // lists.
+        let session = match (&anchor, target) {
+            (Some(anchor), _) => self.session_of_block(anchor)?,
+            (None, Some(target)) => self.session_of_block(target)?,
+            (None, None) => {
+                match env_value(REX_SESSION).or_else(|| env_value(TMUX_TOOLS_REX_SESSION)) {
+                    Some(session) => session,
+                    None => match env_value(REX_BLOCK) {
+                        Some(calling) => self.session_of_block(&calling)?,
+                        None => bail!(
+                            "no Rex session for the new block: {REX_SESSION}, \
+                         {TMUX_TOOLS_REX_SESSION}, and {REX_BLOCK} are unset; pass --target \
+                         or set one of them"
+                        ),
+                    },
+                }
+            }
         };
         let cwd = registration
             .cwd
@@ -1502,6 +1639,8 @@ impl HostPort for RexHost {
                     SplitDirection::Horizontal => "--split=right",
                     SplitDirection::Vertical => "--split=below",
                 },
+                "-s",
+                anchor,
                 "-b",
                 anchor,
             ],
@@ -1630,19 +1769,14 @@ impl HostPort for RexHost {
     }
 
     fn prompt_delivery_guaranteed(&self, pane: &str, _agent: Option<&str>) -> Result<bool> {
-        // P6.5: an older server cannot take a prompt; nothing is sent.
-        let revision = self.status()?.api_revision;
-        if revision < PROMPT_API_REVISION {
-            bail!("rex api revision {revision} is older than {PROMPT_API_REVISION}");
-        }
         // P6.4: guaranteed when mode 2004 is on before the send.
         self.bracketed_paste_enabled(pane)
     }
 
     fn submit_prompt(&self, pane: &str, text: &str, _wait: Duration) -> Result<Submission> {
-        let baseline_not_working = self
-            .newest_record(pane)?
-            .and_then(|record| record.host_state())
+        // P6.6: the Main record's state before the send did not map to `working`.
+        let records = self.status_records(pane)?;
+        let baseline_not_working = Self::main_record(&records).and_then(StatusRecord::host_state)
             != Some(HostState::Working);
         let session = self.session_of_block(pane)?;
         // P6.3: a `paste` event, then Enter.
@@ -1663,7 +1797,7 @@ impl HostPort for RexHost {
             turn_observed: false,
         });
         self.call(&["api", "call", "block.event", &event])?;
-        self.call(&["send-key", "-b", pane, "enter"])?;
+        self.call(&["send-key", "-s", pane, "-b", pane, "enter"])?;
         self.status_records(pane)?;
         self.settle_submission(pane, Submission::Accepted)
     }
@@ -1709,8 +1843,17 @@ impl HostPort for RexHost {
 
     fn host_state_since(&self, pane: &str) -> Result<Option<(HostState, Option<u64>)>> {
         Ok(self
-            .newest_record(pane)?
-            .and_then(|record| Some((record.host_state()?, record.updated_ms))))
+            .host_state_reading(pane)?
+            .map(|reading| (reading.state, reading.began_ms)))
+    }
+
+    fn host_state_reading(&self, pane: &str) -> Result<Option<HostStateReading>> {
+        self.reading(pane)
+    }
+
+    fn status_only_polls(&self) -> bool {
+        // PRD-261212-0226-01 P2.7.
+        true
     }
 }
 

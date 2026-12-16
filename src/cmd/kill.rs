@@ -3,7 +3,7 @@ use clap::Args;
 use serde::Serialize;
 use tmux_tools_core::{
     format::{Format, MISSING_GLYPH},
-    layout, target,
+    host, layout, target,
 };
 
 use crate::{
@@ -33,11 +33,20 @@ struct KillJson<'a> {
     pane_id: &'a str,
     name: Option<&'a str>,
     agent: Option<&'a str>,
+    /// The Resume command read before the close (PRD-261212-0226-01 P4.2).
+    resume_command: Option<Vec<String>>,
 }
 
 pub fn run(args: &KillArgs) -> Result<()> {
     let pane = target::resolve_from_common(&args.common)?;
     let registered = safety::enforce_for_pane(VERB, &pane, args.force, args.any)?;
+
+    // P4.2: the Resume command is read before the block closes; a failed read is
+    // `None` and never stops the kill. Only the JSON result reports it.
+    let resume_command = match args.common.format {
+        Format::Json => host::current().resume_command(&pane),
+        Format::Concise | Format::Raw => None,
+    };
 
     // The safety verdict above governs destruction only (`--any` included). Whether the
     // window is retiled is the layout module's window guard, evaluated across the whole
@@ -57,6 +66,7 @@ pub fn run(args: &KillArgs) -> Result<()> {
                 pane_id: &pane,
                 name: registered.name.as_deref(),
                 agent: registered.agent.as_deref(),
+                resume_command,
             };
             println!("{}", serde_json::to_string(&hosted(&output))?);
         }

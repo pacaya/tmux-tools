@@ -862,6 +862,11 @@ fn status_reports_the_hc_status_word_and_its_host_state() {
     assert_eq!(status["host_word"], "working", "{status}");
     assert_eq!(status["host_state"], "working", "{status}");
     assert_eq!(status["window"], "T", "{status}");
+    // PRD-261212-0226-01 P4.3: Herdr reports no Resume command.
+    assert!(
+        status.get("resume_command").is_some_and(Value::is_null),
+        "{status}"
+    );
     assert_eq!(status["pane_id"], pane.as_str(), "{status}");
     for key in [
         "window_index",
@@ -900,6 +905,32 @@ fn status_reports_the_hc_status_word_and_its_host_state() {
     );
     assert_eq!(status["host_word"], "thinking", "{status}");
     assert!(status["host_state"].is_null(), "{status}");
+}
+
+/// Acceptance (PRD-261212-0226-01 P1): a status that reads `done` once and then
+/// `working` does not end `wait-idle`; the wait reaches its timeout on `working`.
+#[test]
+fn a_done_that_does_not_hold_does_not_end_the_wait() {
+    let fake = FakeHc::with_caller("herdr-hold", json!({}));
+    fake.add_terminal(json!({
+        "labels": {"tt.name": "a"}, "status": "working", "status_ms": 5, "lines": ["$ ready"],
+        "status_seq": ["done", "working"],
+    }));
+    fake.clear_log();
+    let waited = json_payload(
+        &fake.cli(&[
+            "wait-idle",
+            "--target",
+            "a",
+            "--timeout",
+            "2",
+            "--format",
+            "json",
+        ]),
+        "wait-idle",
+    );
+    assert_eq!(waited["completion_source"], "timeout", "{waited}");
+    assert_eq!(waited["host_state"], "working", "{waited}");
 }
 
 /// Acceptance (P6.5): a terminal that reports `working` before and after the send with

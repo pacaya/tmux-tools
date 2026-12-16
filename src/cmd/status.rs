@@ -43,6 +43,9 @@ struct StatusJson {
     /// The host's exact status word; always `null` on tmux and Orca
     /// (PRD-261109-2223-01 P6.3).
     host_word: Option<String>,
+    /// The Resume command (PRD-261212-0226-01 P4); always `null` on tmux, Orca, and
+    /// Herdr, and when the read fails.
+    resume_command: Option<Vec<String>>,
 }
 
 #[derive(Serialize)]
@@ -51,6 +54,7 @@ struct NotInTmuxJson {
     in_tmux: bool,
     host_state: Option<HostState>,
     host_word: Option<String>,
+    resume_command: Option<Vec<String>>,
 }
 
 pub fn run(args: &StatusArgs) -> Result<()> {
@@ -129,6 +133,7 @@ fn run_on_registry_host(args: &StatusArgs) -> Result<()> {
                 below_floor: None,
                 host_state: host.host_state(&row.pane_id)?,
                 host_word: host.host_word(&row.pane_id)?,
+                resume_command: host.resume_command(&row.pane_id),
             };
             println!("{}", serde_json::to_string_pretty(&json)?);
         }
@@ -147,6 +152,7 @@ fn render_not_in_tmux(format: Format) -> Result<()> {
                     // No pane, so no Host state.
                     host_state: None,
                     host_word: None,
+                    resume_command: None,
                 })?
             );
         }
@@ -207,6 +213,7 @@ fn render_json(row: &StatusRow, window: &WindowReport) -> Result<()> {
         below_floor: Some(window.below_floor),
         host_state: host.host_state(&row.pane_id)?,
         host_word: host.host_word(&row.pane_id)?,
+        resume_command: host.resume_command(&row.pane_id),
     };
 
     println!("{}", serde_json::to_string_pretty(&json)?);

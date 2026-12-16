@@ -6,7 +6,7 @@ use regex::Regex;
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::format::strip_ansi;
-use crate::host::{self, HostState};
+use crate::host::{self, HostState, HostStateReading};
 
 #[derive(Clone, Debug)]
 pub struct IdleConfig {
@@ -37,15 +37,41 @@ pub struct IdleConfig {
     pub idle_on_unknown: bool,
     /// On a host with `native_state` (P6.2), when neither `--until` nor `--idle-seconds`
     /// was given: Host state decides first. `working` keeps the wait going; `idle`,
-    /// `done` or `blocked` ends it; any Host state other than `null` suppresses Readiness
-    /// and Idle detection. `None`: Host state is not read.
+    /// `done` or `blocked` ends it once it passes the Host state hold
+    /// (PRD-261212-0226-01 P1), whose length is [`IdleConfig::ready_stable_seconds`]; any
+    /// Host state other than `null` suppresses Readiness and Idle detection. `None`: Host
+    /// state is not read.
     pub host_state: Option<HostStateGate>,
     /// On a host with `native_state`, when `--until` is given and `--idle-seconds` is
     /// not: only the `--until` match or the timeout ends the wait (P6.2).
     pub until_decides_alone: bool,
-    /// Read Host state on every poll for Turn observation only, when
-    /// [`IdleConfig::host_state`] is `None` (an explicit option decides the wait).
+    /// Read Host state on every poll for Turn observation and the ending snapshot only,
+    /// when [`IdleConfig::host_state`] is `None` (an explicit option decides the wait).
     pub observe_host_state: bool,
+    /// `--for turn` (PRD-261212-0226-01 P2.3). Requires [`IdleConfig::host_state`].
+    pub turn: Option<TurnWait>,
+}
+
+/// How `--for turn` ends a wait while Host state is `null` and no Host state was seen
+/// in the wait (PRD-261212-0226-01 P2.3). Idle detection follows
+/// [`IdleConfig::idle_on_unknown`].
+#[derive(Clone, Debug, Default)]
+pub struct TurnWait {
+    /// `--fallback-until`: only its debounced match ends the wait; Readiness and Idle
+    /// detection do not.
+    pub fallback: Option<Regex>,
+}
+
+/// What ended a wait (JSON `completion_source`, PRD-261212-0226-01 P2.6).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompletionSource {
+    HostState,
+    FallbackRegex,
+    Surface,
+    ScreenIdle,
+    Text,
+    Timeout,
 }
 
 /// How Host state takes part in a wait (see [`IdleConfig::host_state`]).
@@ -149,6 +175,11 @@ pub struct IdleOutcome {
     /// observed point cannot supply everything after the mark. Sampled alongside each
     /// capture, so it is seen even if the pane leaves the alternate screen before settle.
     pub alternate_seen: bool,
+    /// What ended the wait.
+    pub source: CompletionSource,
+    /// The Host state read at the poll that ended the wait; `None` when that poll read
+    /// none (PRD-261212-0226-01 P2.6).
+    pub host_state: Option<HostState>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -206,31 +237,143 @@ impl Default for IdleConfig {
             host_state: None,
             until_decides_alone: false,
             observe_host_state: false,
+            turn: None,
         }
     }
 }
 
 pub fn wait_for_idle(pane_id: &str, cfg: &IdleConfig) -> Result<IdleOutcome> {
+    let host = host::current();
+    let status_only = host.status_only_polls();
+    let read_host_state = cfg.host_state.is_some() || cfg.observe_host_state;
     let start = Instant::now();
     let mut last_change = start;
     let mut previous_hash = None;
     let mut capture_count = 0_u64;
     let mut busy_seen = false;
     let mut alternate_seen = false;
+    let mut host_state_seen = false;
     let mut ready_debounce = MatchDebounce::default();
     let mut until_debounce = MatchDebounce::default();
+    let mut fallback_debounce = MatchDebounce::default();
+    let mut hold = HostStateHold::default();
 
     loop {
+        // A host whose polls stay full reads the screen first, as before; on a host with
+        // status-only polls the screen is read only when Host state does not decide.
+        let mut screen = if status_only {
+            None
+        } else {
+            Some(host.poll_screen(pane_id)?)
+        };
+
+        // P6.2: on a host with `native_state`, Host state decides first when it is not
+        // `null`. A failed read is an error, not `null` (PRD-261212-0226-01 P2.3).
+        let reading = if read_host_state {
+            host.host_state_reading(pane_id)?
+        } else {
+            None
+        };
+        // Turn observation (P9.3): `working` from the Main record; `working` that comes
+        // only from a Subagent record does not count (PRD-261212-0226-01 P2.1).
+        if reading
+            .is_some_and(|reading| reading.state == HostState::Working && !reading.from_subagent)
+        {
+            busy_seen = true;
+        }
+        if reading.is_some() {
+            host_state_seen = true;
+        }
+        let snapshot = reading.map(|reading| reading.state);
+        let verdict = match &cfg.host_state {
+            Some(gate) => match (reading, cfg.turn.is_some() && host_state_seen) {
+                // `--for turn`: after Host state was seen once, a later `null` keeps
+                // the wait.
+                (None, true) => GateVerdict::Wait,
+                (reading, _) => gate_verdict(gate, reading),
+            },
+            None => GateVerdict::Undecided,
+        };
+        // PRD-261212-0226-01 P1: a terminal Host state ends the wait only when it passes
+        // the Host state hold; until then the wait keeps polling.
+        let verdict = match (verdict, reading) {
+            (GateVerdict::End, Some(reading)) => {
+                // An expired timeout takes precedence over a hold that passes on the
+                // same poll: the wait then reports `timeout` (PRD-261212-0226-01 P1).
+                if hold.observe(reading.began_ms, Instant::now(), cfg.ready_stable_seconds)
+                    && start.elapsed() < cfg.timeout
+                {
+                    GateVerdict::End
+                } else {
+                    GateVerdict::Wait
+                }
+            }
+            (verdict, _) => {
+                hold.reset();
+                verdict
+            }
+        };
+
+        let end = |reason: IdleReason,
+                   source: CompletionSource,
+                   final_capture: String,
+                   last_change: Instant,
+                   alternate_seen: bool,
+                   busy_seen: bool| IdleOutcome {
+            reason,
+            duration: start.elapsed(),
+            idle_for: Instant::now().saturating_duration_since(last_change),
+            final_capture,
+            busy_seen,
+            alternate_seen,
+            source,
+            host_state: snapshot,
+        };
+
+        if status_only && !matches!(verdict, GateVerdict::Undecided) {
+            // P2.7: a poll that Host state decides reads only Host state. Its time is
+            // no quiet time, and a match must hold again from the next screen read.
+            previous_hash = None;
+            capture_count = 0;
+            ready_debounce = MatchDebounce::default();
+            until_debounce = MatchDebounce::default();
+            fallback_debounce = MatchDebounce::default();
+            let ended = match verdict {
+                GateVerdict::End => Some((IdleReason::ReadyMatched, CompletionSource::HostState)),
+                _ if start.elapsed() >= cfg.timeout => {
+                    Some((IdleReason::TimedOut, CompletionSource::Timeout))
+                }
+                _ => None,
+            };
+            if let Some((reason, source)) = ended {
+                // One capture gives `final_capture`.
+                let screen = host.poll_screen(pane_id)?;
+                let final_capture = strip_ansi(&screen.text);
+                return Ok(end(
+                    reason,
+                    source,
+                    final_capture,
+                    Instant::now(),
+                    alternate_seen || screen.alternate_on,
+                    busy_seen,
+                ));
+            }
+            sleep(cfg.poll_interval);
+            continue;
+        }
+
+        let screen = match screen.take() {
+            Some(screen) => screen,
+            None => host.poll_screen(pane_id)?,
+        };
         // Sample the live alternate-screen flag at the same instant as the capture, so
         // the flag and the bytes describe one instant. A pane on the alternate screen
         // has no scrollback, and it can leave the screen before settle; P7 completeness
         // must still know it was there, so the flag is tracked on every poll.
-        let screen = host::current().poll_screen(pane_id)?;
         if screen.alternate_on {
             alternate_seen = true;
         }
-        let capture = screen.text.as_str();
-        let stripped = strip_ansi(capture);
+        let stripped = strip_ansi(&screen.text);
         // P7 turn observation: whether `busy_regex` was seen at any poll between
         // submission and settle. It is read from the pattern directly, not from the
         // classifier's outcome, so a busy match is still observed when both patterns
@@ -263,61 +406,38 @@ pub fn wait_for_idle(pane_id: &str, cfg: &IdleConfig) -> Result<IdleOutcome> {
             .as_ref()
             .is_some_and(|regex| regex.is_match(&stripped));
         if until_debounce.observe(until_now, now, cfg.ready_stable_seconds) {
-            return Ok(IdleOutcome {
-                reason: IdleReason::UntilMatched,
-                duration: start.elapsed(),
-                idle_for: now - last_change,
-                final_capture: stripped,
-                busy_seen,
+            return Ok(end(
+                IdleReason::UntilMatched,
+                CompletionSource::Text,
+                stripped,
+                last_change,
                 alternate_seen,
-            });
+                busy_seen,
+            ));
         }
 
-        // P6.2: on a host with `native_state`, Host state decides first when it is not
-        // `null`. `working` also counts as Turn observation (P9.3).
-        let verdict = match &cfg.host_state {
-            Some(gate) => {
-                let observed = host::current().host_state_since(pane_id)?;
-                if matches!(observed, Some((HostState::Working, _))) {
-                    busy_seen = true;
-                }
-                gate_verdict(gate, observed)
-            }
-            None => {
-                // Host state `working` still counts as Turn observation when an explicit
-                // option decides the wait (P9.3).
-                if cfg.observe_host_state
-                    && matches!(
-                        host::current().host_state_since(pane_id)?,
-                        Some((HostState::Working, _))
-                    )
-                {
-                    busy_seen = true;
-                }
-                GateVerdict::Undecided
-            }
-        };
+        let timed_out = start.elapsed() >= cfg.timeout;
         match verdict {
             GateVerdict::End => {
-                return Ok(IdleOutcome {
-                    reason: IdleReason::ReadyMatched,
-                    duration: start.elapsed(),
-                    idle_for: now - last_change,
-                    final_capture: stripped,
-                    busy_seen,
+                return Ok(end(
+                    IdleReason::ReadyMatched,
+                    CompletionSource::HostState,
+                    stripped,
+                    last_change,
                     alternate_seen,
-                });
+                    busy_seen,
+                ));
             }
             GateVerdict::Wait => {
-                if start.elapsed() >= cfg.timeout {
-                    return Ok(IdleOutcome {
-                        reason: IdleReason::TimedOut,
-                        duration: start.elapsed(),
-                        idle_for: now - last_change,
-                        final_capture: stripped,
-                        busy_seen,
+                if timed_out {
+                    return Ok(end(
+                        IdleReason::TimedOut,
+                        CompletionSource::Timeout,
+                        stripped,
+                        last_change,
                         alternate_seen,
-                    });
+                        busy_seen,
+                    ));
                 }
                 sleep(cfg.poll_interval);
                 continue;
@@ -325,18 +445,50 @@ pub fn wait_for_idle(pane_id: &str, cfg: &IdleConfig) -> Result<IdleOutcome> {
             GateVerdict::Undecided => {}
         }
 
+        // `--for turn --fallback-until` while Host state is `null` and none was seen:
+        // only a debounced match of the fallback regex ends the wait; a quiet screen
+        // never does (PRD-261212-0226-01 P2.3).
+        if let Some(fallback) = cfg.turn.as_ref().and_then(|turn| turn.fallback.as_ref()) {
+            if fallback_debounce.observe(
+                fallback.is_match(&stripped),
+                now,
+                cfg.ready_stable_seconds,
+            ) {
+                return Ok(end(
+                    IdleReason::UntilMatched,
+                    CompletionSource::FallbackRegex,
+                    stripped,
+                    last_change,
+                    alternate_seen,
+                    busy_seen,
+                ));
+            }
+            if timed_out {
+                return Ok(end(
+                    IdleReason::TimedOut,
+                    CompletionSource::Timeout,
+                    stripped,
+                    last_change,
+                    alternate_seen,
+                    busy_seen,
+                ));
+            }
+            sleep(cfg.poll_interval);
+            continue;
+        }
+
         // P6.2: an explicit `--until` alone on a host with `native_state` decides by
         // itself; Readiness and Idle detection do not end the wait.
         if cfg.until_decides_alone {
-            if start.elapsed() >= cfg.timeout {
-                return Ok(IdleOutcome {
-                    reason: IdleReason::TimedOut,
-                    duration: start.elapsed(),
-                    idle_for: now - last_change,
-                    final_capture: stripped,
-                    busy_seen,
+            if timed_out {
+                return Ok(end(
+                    IdleReason::TimedOut,
+                    CompletionSource::Timeout,
+                    stripped,
+                    last_change,
                     alternate_seen,
-                });
+                    busy_seen,
+                ));
             }
             sleep(cfg.poll_interval);
             continue;
@@ -357,14 +509,14 @@ pub fn wait_for_idle(pane_id: &str, cfg: &IdleConfig) -> Result<IdleOutcome> {
         // completing, so a stale indicator visible for a single poll can't trigger a
         // premature completion.
         if ready_debounce.observe(ready_now, now, cfg.ready_stable_seconds) {
-            return Ok(IdleOutcome {
-                reason: IdleReason::ReadyMatched,
-                duration: start.elapsed(),
-                idle_for: now - last_change,
-                final_capture: stripped,
-                busy_seen,
+            return Ok(end(
+                IdleReason::ReadyMatched,
+                CompletionSource::Surface,
+                stripped,
+                last_change,
                 alternate_seen,
-            });
+                busy_seen,
+            ));
         }
 
         // Idle detection is the fallback for when the classifier cannot decide. `Unknown`
@@ -382,25 +534,25 @@ pub fn wait_for_idle(pane_id: &str, cfg: &IdleConfig) -> Result<IdleOutcome> {
             && capture_count >= 2
             && (now - last_change).as_secs_f64() >= cfg.idle_seconds
         {
-            return Ok(IdleOutcome {
-                reason: IdleReason::Idle,
-                duration: start.elapsed(),
-                idle_for: now - last_change,
-                final_capture: stripped,
-                busy_seen,
+            return Ok(end(
+                IdleReason::Idle,
+                CompletionSource::ScreenIdle,
+                stripped,
+                last_change,
                 alternate_seen,
-            });
+                busy_seen,
+            ));
         }
 
-        if start.elapsed() >= cfg.timeout {
-            return Ok(IdleOutcome {
-                reason: IdleReason::TimedOut,
-                duration: start.elapsed(),
-                idle_for: now - last_change,
-                final_capture: stripped,
-                busy_seen,
+        if timed_out {
+            return Ok(end(
+                IdleReason::TimedOut,
+                CompletionSource::Timeout,
+                stripped,
+                last_change,
                 alternate_seen,
-            });
+                busy_seen,
+            ));
         }
 
         sleep(cfg.poll_interval);
@@ -408,8 +560,8 @@ pub fn wait_for_idle(pane_id: &str, cfg: &IdleConfig) -> Result<IdleOutcome> {
 }
 
 /// What one Host state observation means for a wait.
-fn gate_verdict(gate: &HostStateGate, observed: Option<(HostState, Option<u64>)>) -> GateVerdict {
-    match observed {
+fn gate_verdict(gate: &HostStateGate, observed: Option<HostStateReading>) -> GateVerdict {
+    match observed.map(|reading| (reading.state, reading.began_ms)) {
         None => GateVerdict::Undecided,
         Some((HostState::Working, _)) => GateVerdict::Wait,
         Some((_, began)) => match gate.began_after_ms {
@@ -441,6 +593,35 @@ fn ready_matches(stripped: &str, ready: &Option<Regex>, ready_scan_lines: usize)
             .iter()
             .any(|line| regex.is_match(line))
     })
+}
+
+/// The Host state hold (PRD-261212-0226-01 P1): how long the reads of this wait have
+/// given a terminal Host state with the same start time. The hold's time counts from the
+/// wait's first such read, never from the start time itself.
+#[derive(Default)]
+struct HostStateHold {
+    /// The read that started the current hold, and the start time it gave.
+    since: Option<(Instant, Option<u64>)>,
+}
+
+impl HostStateHold {
+    /// Records one terminal read whose state began at `began_ms`, and returns whether the
+    /// hold has now lasted `stable_seconds`. A different start time starts it again.
+    fn observe(&mut self, began_ms: Option<u64>, now: Instant, stable_seconds: f64) -> bool {
+        let since = match self.since {
+            Some((since, began)) if began == began_ms => since,
+            _ => {
+                self.since = Some((now, began_ms));
+                now
+            }
+        };
+        (now - since).as_secs_f64() >= stable_seconds
+    }
+
+    /// Any read that is not terminal (or does not end the wait) starts the hold again.
+    fn reset(&mut self) {
+        self.since = None;
+    }
 }
 
 /// Tracks how long a match (a `ready_regex` or `--until` pattern) has held continuously

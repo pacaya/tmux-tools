@@ -1,0 +1,47 @@
+{
+  "approval_id": "accepted-20261214T1036Z",
+  "impact_disposition": {
+    "checked_revisions": [
+      {
+        "revision": "21435b3d74becb75d80446ffeee3f7d8b41804f4",
+        "sha256": "70a4f41841d4e42d5dac0a2857b1e8a7ca51d3b1ea5c18c54778e8645d3c4ef3",
+        "target": "tmux-tools:PRD-261212-0226-01#contracts"
+      },
+      {
+        "revision": "21435b3d74becb75d80446ffeee3f7d8b41804f4",
+        "sha256": "be75b42e0d4536ddd90718a2e837ad23940eda634f8118c8f0eb03b33426c6c1",
+        "target": "tmux-tools:PRD-261212-0226-01#p1-definitions"
+      },
+      {
+        "revision": "21435b3d74becb75d80446ffeee3f7d8b41804f4",
+        "sha256": "35f9fbd4bf57210021b9f7f12aa9d503b2bccfc71fe8a17cad38578754cf492f",
+        "target": "tmux-tools:PRD-261212-0226-01#p4-resume"
+      }
+    ],
+    "status": "accepted"
+  },
+  "issue": {
+    "revision": "b76e119941cbc72c6ac1096e48465bd234f282d7",
+    "sha256": "96975ff6d766bade5fc08689c698aa53715d642051490798588cc76fd5de1be6",
+    "target": "tmux-tools:ISSUE-261212-0825-04"
+  },
+  "resolution_mode": "canonical",
+  "schema": "planning-contracts.revision.v2",
+  "sources": [
+    {
+      "revision": "21435b3d74becb75d80446ffeee3f7d8b41804f4",
+      "sha256": "70a4f41841d4e42d5dac0a2857b1e8a7ca51d3b1ea5c18c54778e8645d3c4ef3",
+      "target": "tmux-tools:PRD-261212-0226-01#contracts"
+    },
+    {
+      "revision": "21435b3d74becb75d80446ffeee3f7d8b41804f4",
+      "sha256": "be75b42e0d4536ddd90718a2e837ad23940eda634f8118c8f0eb03b33426c6c1",
+      "target": "tmux-tools:PRD-261212-0226-01#p1-definitions"
+    },
+    {
+      "revision": "21435b3d74becb75d80446ffeee3f7d8b41804f4",
+      "sha256": "35f9fbd4bf57210021b9f7f12aa9d503b2bccfc71fe8a17cad38578754cf492f",
+      "target": "tmux-tools:PRD-261212-0226-01#p4-resume"
+    }
+  ]
+}

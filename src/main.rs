@@ -1,5 +1,5 @@
 use anyhow::Result;
-use clap::{Args, Parser, Subcommand};
+use clap::{parser::ValueSource, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use tmux_tools_core::{
     host::{self, Unsupported},
     names::InvalidName,
@@ -118,7 +118,20 @@ fn main() -> Result<()> {
         std::process::exit(shim::run(argv.collect()));
     }
 
-    let cli = Cli::parse();
+    let matches = Cli::command().get_matches();
+    let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+    // PRD-261212-0226-01 P2.5: an option counts as given only when it is on the command
+    // line, as Clap reports it, not when it comes from a default.
+    let idle_seconds_given = |name: &str| {
+        matches
+            .subcommand_matches(name)
+            .is_some_and(|sub| sub.value_source("idle_seconds") == Some(ValueSource::CommandLine))
+    };
+    match &mut cli.command {
+        Commands::WaitIdle(args) => args.idle_seconds_given = idle_seconds_given("wait-idle"),
+        Commands::Prompt(args) => args.idle_seconds_given = idle_seconds_given("prompt"),
+        _ => {}
+    }
 
     // The Launcher selects its host itself and fails open (PRD-261108-0447-01 P2.7).
     if let Commands::ClaudeTeams(args) = &cli.command {

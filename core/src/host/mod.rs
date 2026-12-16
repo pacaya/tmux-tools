@@ -206,6 +206,18 @@ pub enum HostState {
     Idle,
 }
 
+/// One Host state read, with what a wait needs to judge it (PRD-261212-0226-01 P2).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HostStateReading {
+    pub state: HostState,
+    /// When the state began, in milliseconds since the Unix epoch, when the host reports
+    /// it. On Rex it is the Main record's `updated_at` (PRD-261112-2108-01 P6.8).
+    pub began_ms: Option<u64>,
+    /// Whether the state is `working` only because a Subagent record is `working`. Such
+    /// a state is no Turn observation (PRD-261212-0226-01 P2.1).
+    pub from_subagent: bool,
+}
+
 /// What `prompt` knows of its submission (JSON `submit`).
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -714,6 +726,14 @@ pub trait HostPort: Sync {
         Ok(None)
     }
 
+    /// The Resume command of `pane` (`status` and `kill` JSON `resume_command`,
+    /// PRD-261212-0226-01 P4): the command that resumes the program in it. `None` when
+    /// the host reports none, has no chosen record, or the read fails; a failed read is
+    /// never an error.
+    fn resume_command(&self, _pane: &str) -> Option<Vec<String>> {
+        None
+    }
+
     /// Whether `prompt` refuses a multi-line prompt whose one-submission delivery is
     /// not guaranteed, whatever the Surface declares (Herdr, PRD-261109-2223-01 P6.6).
     fn refuses_unguaranteed_multiline(&self) -> bool {
@@ -820,6 +840,24 @@ pub trait HostPort: Sync {
     /// epoch when the host reports it.
     fn host_state_since(&self, pane: &str) -> Result<Option<(HostState, Option<u64>)>> {
         Ok(self.host_state(pane)?.map(|state| (state, None)))
+    }
+
+    /// The Host state of `pane` as one [`HostStateReading`]. The default takes
+    /// [`HostPort::host_state_since`] and has no Subagent records.
+    fn host_state_reading(&self, pane: &str) -> Result<Option<HostStateReading>> {
+        Ok(self
+            .host_state_since(pane)?
+            .map(|(state, began_ms)| HostStateReading {
+                state,
+                began_ms,
+                from_subagent: false,
+            }))
+    }
+
+    /// Whether a wait poll that Host state decides reads only Host state, with no
+    /// capture (Rex, PRD-261212-0226-01 P2.7). Other hosts keep their poll reads.
+    fn status_only_polls(&self) -> bool {
+        false
     }
 
     // --- Layout (gated by `tile`) --------------------------------------------------

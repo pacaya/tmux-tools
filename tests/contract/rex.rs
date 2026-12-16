@@ -62,8 +62,12 @@ impl FakeRex {
         serde_json::from_slice(&std::fs::read(self.state_path()).unwrap()).unwrap()
     }
 
+    /// Replace the state file in one rename, so a fake call that runs meanwhile reads
+    /// either the old or the new state, never a partial file.
     fn save(&self, state: &Value) {
-        std::fs::write(self.state_path(), serde_json::to_vec(state).unwrap()).unwrap();
+        let temporary = self.dir.join("state.json.test-tmp");
+        std::fs::write(&temporary, serde_json::to_vec(state).unwrap()).unwrap();
+        std::fs::rename(&temporary, self.state_path()).unwrap();
     }
 
     fn edit_server(&self, instance: &str, change: impl FnOnce(&mut Value)) {
@@ -311,7 +315,7 @@ impl Drop for FakeRex {
 /// A fake server reached at `addresses` with one session.
 fn server(addresses: &[&str], instance: &str) -> Value {
     json!({
-        "addresses": addresses, "instance_id": instance, "api_revision": 13,
+        "addresses": addresses, "instance_id": instance, "api_revision": 37,
         "sessions": [{"session_id": SESSION, "label": "main"}], "blocks": [],
     })
 }
@@ -534,8 +538,9 @@ fn launch_split_v_splits_below_the_calling_block_with_a_128_character_label() {
 
 /// P3.1–P3.2: no `--split` (and `--split window`) runs `rex run -s <session>`; the
 /// session is the `--target` block's, else `REX_SESSION`, else
-/// `TMUX_TOOLS_REX_SESSION`; with none the spawn exits 1 naming both and creates
-/// nothing. P3.3: a split with no target and no `REX_BLOCK` exits 1 naming it.
+/// `TMUX_TOOLS_REX_SESSION`, else the calling block's; with none the spawn exits 1
+/// naming all three and creates nothing. P3.3: a split with no target and no
+/// `REX_BLOCK` exits 1 naming it.
 #[test]
 fn a_new_window_goes_to_the_target_session_else_the_environment() {
     let fake = FakeRex::start("rex-session");
@@ -581,15 +586,13 @@ fn a_new_window_goes_to_the_target_session_else_the_environment() {
     fake.clear_log();
     let out = fake.cli_with(
         &["launch", "--name", "w4", "--cmd", "true"],
-        &[],
-        &["REX_SESSION"],
+        &[("TMUX_TOOLS_HOST", "rex")],
+        &["REX_SESSION", "REX_BLOCK"],
     );
     assert_eq!(out.status, 1, "{out:?}");
-    assert!(
-        out.stderr.contains("REX_SESSION") && out.stderr.contains("TMUX_TOOLS_REX_SESSION"),
-        "{}",
-        out.stderr
-    );
+    for name in ["REX_SESSION", "TMUX_TOOLS_REX_SESSION", "REX_BLOCK"] {
+        assert!(out.stderr.contains(name), "{name}: {}", out.stderr);
+    }
     assert!(fake.creates().is_empty(), "{:?}", fake.log());
     assert!(fake.record(INSTANCE, "w4").is_none());
 
@@ -874,13 +877,6 @@ fn list_reports_live_dead_and_unknown_records() {
         .unwrap();
     assert_eq!(lost["status"], "unknown", "{lost}");
     assert!(fake.record(INSTANCE, "lost").is_some(), "the record stays");
-    let out = fake.cli(&["capture", "--target", "lost"]);
-    assert_eq!(out.status, 1, "{out:?}");
-    assert!(
-        out.stderr.contains("pane list incomplete: lost"),
-        "{}",
-        out.stderr
-    );
 }
 
 /// A second session holding one block registered as `b`; the first holds `a`.
@@ -934,9 +930,9 @@ const TIMEOUT_ONLY: &str = "TMUX_TOOLS_TEST_REX_TIMEOUT_ONLY";
 const NO_TIMEOUT: (&str, &str) = (TIMEOUT_ONLY, "no call times out");
 
 /// Acceptance (P4.3): a `rex ls --json` that times out or answers output that does not
-/// parse makes the listing incomplete: records stay, rows are `unknown`, `list
-/// incomplete: rex` is printed, and a verb on a name fails with `pane list incomplete:
-/// <name>`.
+/// parse makes the listing incomplete: records stay, rows are `unknown`, and `list
+/// incomplete: rex` is printed. A verb on a name does not read the listing
+/// (PRD-261212-0226-01 P3.2), so it still resolves.
 #[test]
 fn a_timed_out_or_unparseable_rex_ls_makes_the_listing_incomplete() {
     for (case, change, timeout) in [
@@ -952,19 +948,15 @@ fn a_timed_out_or_unparseable_rex_ls_makes_the_listing_incomplete() {
             }
         });
         assert_incomplete_list(&fake, &env, &[("a", "unknown"), ("b", "unknown")]);
-        let out = fake.cli_with_backstop(&["capture", "--target", "a"], &env);
-        assert_eq!(out.status, 1, "{case}: {out:?}");
-        assert!(
-            out.stderr.contains("pane list incomplete: a"),
-            "{case}: {}",
-            out.stderr
-        );
+        fake.cli_with_backstop(&["capture", "--target", "a"], &env)
+            .assert_success("a name resolves without the listing");
     }
 }
 
 /// Acceptance (P4.3): a `rex block ls -s <session> --json` that times out or answers
 /// output that does not parse makes the listing incomplete; the other session's blocks
-/// stay listed, so only that session's record is `unknown` and fails by name.
+/// stay listed, so only that session's record is `unknown`. A verb on either name does
+/// not read the listing (PRD-261212-0226-01 P3.2), so both resolve.
 #[test]
 fn a_timed_out_or_unparseable_block_ls_keeps_the_other_sessions() {
     let timed_out = format!("block ls -s {SESSION2}");
@@ -977,15 +969,10 @@ fn a_timed_out_or_unparseable_block_ls_keeps_the_other_sessions() {
         two_session_records(&fake);
         fake.edit_server(INSTANCE, |server| server[key] = json!([SESSION2]));
         assert_incomplete_list(&fake, &env, &[("a", "running"), ("b", "unknown")]);
-        let out = fake.cli_with_backstop(&["capture", "--target", "b"], &env);
-        assert_eq!(out.status, 1, "{case}: {out:?}");
-        assert!(
-            out.stderr.contains("pane list incomplete: b"),
-            "{case}: {}",
-            out.stderr
-        );
-        fake.cli_with_backstop(&["capture", "--target", "a"], &env)
-            .assert_success("a listed name still resolves");
+        for name in ["a", "b"] {
+            fake.cli_with_backstop(&["capture", "--target", name], &env)
+                .assert_success("a name resolves without the listing");
+        }
     }
 }
 
@@ -1023,6 +1010,46 @@ fn an_ambiguous_create_adopts_the_one_block_with_the_label() {
         .assert_success("output that does not parse");
     assert!(fake.record(INSTANCE, "g").unwrap()["handle"].is_string());
     assert_eq!(fake.creates().len(), 1);
+}
+
+/// Acceptance (P4.4, PRD-261212-0226-01 P3): an ambiguous split lands in the anchor
+/// block's session, so its recovery lists that session, also when `REX_SESSION` names
+/// another one; the record gains the new block.
+#[test]
+fn an_ambiguous_split_recovers_in_the_anchor_session() {
+    let fake = FakeRex::start("rex-adopt-split");
+    fake.edit_server(INSTANCE, |server| {
+        server["sessions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"session_id": SESSION2, "label": "second"}));
+        server["create"] = json!({"exit": 0, "make": true, "garbage": true});
+    });
+    fake.cli_with(
+        &["launch", "--split", "v", "--name", "sp", "--cmd", "true"],
+        &[("REX_SESSION", SESSION2)],
+        &[],
+    )
+    .assert_success("an ambiguous split");
+    assert_eq!(fake.creates().len(), 1, "creation is never repeated");
+    let made = fake.state()["servers"][0]["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|block| block["label"] == "sp")
+        .unwrap()
+        .clone();
+    assert_eq!(made["session_id"], SESSION, "{made}");
+    assert_eq!(
+        fake.record(INSTANCE, "sp").unwrap()["handle"],
+        made["block_id"]
+    );
+    let listed: Vec<_> = fake
+        .calls(&["block", "ls"])
+        .iter()
+        .map(|call| flag_value(call, "-s").map(str::to_owned))
+        .collect();
+    assert_eq!(listed, [Some(SESSION.to_owned())], "{:?}", fake.log());
 }
 
 /// Acceptance (P4.4): an ambiguous create is not adopted, and exits 1 with `spawn
@@ -1388,10 +1415,12 @@ fn prompt(fake: &FakeRex, timeout: &str, text: &str) -> Value {
     )
 }
 
-/// P6.2: Host state is the newest `program_status` record's state (`error` maps to
-/// `blocked`, no record to `null`); `host_word` is that record's raw state.
+/// P6.2 as revised (PRD-261212-0226-01 P2.1): the Main record decides Host state
+/// (`error` maps to `blocked`, no record to `null`), also when a finished Subagent
+/// record is newer; `host_word` is the Main record's raw state, or `working` when a
+/// Subagent record in `working` decided.
 #[test]
-fn status_reports_the_newest_program_status_record() {
+fn status_reports_the_main_record_over_a_newer_subagent_record() {
     let fake = FakeRex::start("rex-status");
     let block = prompt_block(
         &fake,
@@ -1404,9 +1433,9 @@ fn status_reports_the_newest_program_status_record() {
         &fake.cli(&["status", "--target", "a", "--format", "json"]),
         "status",
     );
-    // 00:00:01-01:00 is 01:00:01Z, newer than 00:00:02Z.
-    assert_eq!(status["host_word"], "done", "{status}");
-    assert_eq!(status["host_state"], "done", "{status}");
+    // 00:00:01-01:00 is 01:00:01Z, newer than 00:00:02Z; the Subagent record is ignored.
+    assert_eq!(status["host_word"], "working", "{status}");
+    assert_eq!(status["host_state"], "working", "{status}");
     for key in [
         "window_index",
         "pane",
@@ -1427,6 +1456,20 @@ fn status_reports_the_newest_program_status_record() {
     assert_eq!(status["host_state"], "blocked", "{status}");
     let rows = json_payload(&fake.cli(&["list", "--format", "json"]), "list");
     assert_eq!(rows[0]["host_state"], "blocked", "{rows}");
+
+    // A Subagent record in `working` decides over an `idle` Main record.
+    fake.edit_block(&block, |block| {
+        block["records"] = json!([
+            {"state": "idle", "updated_at": "2026-01-01T00:00:05Z"},
+            {"id": "s1", "state": "working", "updated_at": "2026-01-01T00:00:01Z"},
+        ])
+    });
+    let status = json_payload(
+        &fake.cli(&["status", "--target", "a", "--format", "json"]),
+        "status subagent working",
+    );
+    assert_eq!(status["host_word"], "working", "{status}");
+    assert_eq!(status["host_state"], "working", "{status}");
 }
 
 /// P6.2: the newest record is chosen at full timestamp precision: `working` at
@@ -1540,28 +1583,43 @@ fn a_record_after_the_send_is_a_turn_observation_without_working() {
     );
 }
 
-/// Acceptance (P6.5): with `api_revision` 11, `prompt` exits 1 with `rex api revision
-/// 11 is older than 12` and sends no paste and no key; 12 works.
+/// Acceptance (PRD-261112-2108-01 P6.5): with `api_revision` 36, `list`, `capture`,
+/// and `prompt` exit 1 with `rex api revision 36 is older than 37`, and no `rex` call
+/// other than `rex server status` runs; with 37 the verbs proceed.
 #[test]
-fn an_old_api_revision_refuses_the_prompt_before_any_transmission() {
+fn an_api_revision_below_37_ends_every_verb_after_server_status() {
     let fake = FakeRex::start("rex-revision");
     prompt_block(&fake, json!({"on_send": {"records": ["done"]}}));
-    fake.edit_server(INSTANCE, |server| server["api_revision"] = json!(11));
-    let out = fake.cli(&["prompt", "--target", "a", "--timeout", "1", "hello"]);
-    assert_eq!(out.status, 1, "{out:?}");
-    assert!(
-        out.stderr.contains("rex api revision 11 is older than 12"),
-        "{}",
-        out.stderr
-    );
-    assert!(fake.calls(&["api"]).is_empty(), "{:?}", fake.log());
-    assert!(fake.calls(&["send-key"]).is_empty(), "{:?}", fake.log());
-    assert!(fake.calls(&["send"]).is_empty(), "{:?}", fake.log());
-    // Other verbs keep working.
-    fake.cli(&["capture", "--target", "a"])
-        .assert_success("capture on revision 11");
+    fake.edit_server(INSTANCE, |server| server["api_revision"] = json!(36));
+    for args in [
+        vec!["list", "--format", "json"],
+        vec!["capture", "--target", "a"],
+        vec!["prompt", "--target", "a", "--timeout", "1", "hello"],
+    ] {
+        fake.clear_log();
+        let out = fake.cli(&args);
+        assert_eq!(out.status, 1, "{args:?}: {out:?}");
+        assert!(
+            out.stderr.contains("rex api revision 36 is older than 37"),
+            "{args:?}: {}",
+            out.stderr
+        );
+        let log = fake.log();
+        assert!(!log.is_empty(), "{args:?}");
+        for call in &log {
+            assert_eq!(
+                command_words(call),
+                ["server", "status"],
+                "{args:?}: {log:?}"
+            );
+        }
+    }
 
-    fake.edit_server(INSTANCE, |server| server["api_revision"] = json!(12));
+    fake.edit_server(INSTANCE, |server| server["api_revision"] = json!(37));
+    fake.cli(&["list", "--format", "json"])
+        .assert_success("list on revision 37");
+    fake.cli(&["capture", "--target", "a"])
+        .assert_success("capture on revision 37");
     let result = prompt(&fake, "5", "hello");
     assert_eq!(result["submit"], "confirmed", "{result}");
 }
@@ -1651,6 +1709,733 @@ fn a_height_change_uses_the_rows_after_settle() {
     assert_eq!(result["output_since_prompt"], "X3\nX4\nX5", "{result}");
 }
 
+// --- PRD-261212-0226-01 P2: wait intents and done from the Main record ----------------
+
+/// An old `updated_at`, before any test's send.
+const OLD: &str = "2020-01-01T00:00:00Z";
+
+/// Start the CLI with `args` on `fake` and return the running child.
+fn spawn_cli(fake: &FakeRex, args: &[&str]) -> std::process::Child {
+    fake.command(args, &[], &[])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn tmux-tools")
+}
+
+/// Block until the running `child` has made `count` `program_status` calls since the
+/// log was last cleared, and check that it is still waiting. A call is logged when it
+/// starts, and the CLI makes its calls one at a time, so `count` logged calls mean the
+/// first `count - 1` have read the fake's state and answered.
+fn await_status_reads(fake: &FakeRex, child: &mut std::process::Child, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        let reads = fake
+            .calls(&["block", "call"])
+            .iter()
+            .filter(|call| has(call, "program_status"))
+            .count();
+        if reads >= count {
+            break;
+        }
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "the wait ended after {reads} program_status reads: {:?}",
+            fake.log()
+        );
+        assert!(Instant::now() < deadline, "{:?}", fake.log());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "the wait ended before the change: {:?}",
+        fake.log()
+    );
+}
+
+fn finish(child: std::process::Child, ctx: &str) -> Value {
+    json_payload(&wait_for_child(child, ctx, Duration::from_secs(60)), ctx)
+}
+
+/// `wait-idle --target a --format json` with `args`.
+fn wait_idle(fake: &FakeRex, args: &[&str]) -> Value {
+    let mut all = vec!["wait-idle", "--target", "a", "--format", "json"];
+    all.extend_from_slice(args);
+    json_payload(&fake.cli(&all), &format!("wait-idle {args:?}"))
+}
+
+/// Acceptance (P2.1, P2.3): with a Main record `idle` and a Subagent record `working`,
+/// `wait-idle --for turn` does not end until the Subagent record clears, then ends
+/// with `completion_source: host_state`.
+#[test]
+fn wait_for_turn_waits_for_a_working_subagent_record() {
+    let fake = FakeRex::start("rex-turn-subagent");
+    let block = prompt_block(
+        &fake,
+        json!({"records": [
+            {"state": "idle", "updated_at": OLD},
+            {"id": "s1", "state": "working", "updated_at": OLD},
+        ]}),
+    );
+    fake.clear_log();
+    let mut child = spawn_cli(
+        &fake,
+        &[
+            "wait-idle",
+            "--target",
+            "a",
+            "--for",
+            "turn",
+            "--timeout",
+            "30",
+            "--format",
+            "json",
+        ],
+    );
+    await_status_reads(&fake, &mut child, 3);
+    fake.edit_block(&block, |block| {
+        block["records"][1]["state"] = json!("done");
+    });
+    let result = finish(child, "wait-idle --for turn");
+    assert_eq!(result["completion_source"], "host_state", "{result}");
+    assert_eq!(result["host_state"], "idle", "{result}");
+}
+
+/// Acceptance (P2.4, P2.3): with Host state `working` and the regex on screen,
+/// `--for text --until` ends with `completion_source: text`; `--for turn
+/// --fallback-until` keeps waiting.
+#[test]
+fn text_ends_on_its_match_while_turn_keeps_waiting_on_working() {
+    let fake = FakeRex::start("rex-text-turn");
+    prompt_block(
+        &fake,
+        json!({"lines": ["MARK-42"], "records": [{"state": "working", "updated_at": OLD}]}),
+    );
+    let result = wait_idle(
+        &fake,
+        &[
+            "--for",
+            "text",
+            "--until",
+            "MARK-\\d+",
+            "--ready-stable-seconds",
+            "0",
+            "--timeout",
+            "10",
+        ],
+    );
+    assert_eq!(result["completion_source"], "text", "{result}");
+    assert_eq!(result["reason"], "until_matched", "{result}");
+    let result = wait_idle(
+        &fake,
+        &[
+            "--for",
+            "turn",
+            "--fallback-until",
+            "MARK-\\d+",
+            "--timeout",
+            "2",
+        ],
+    );
+    assert_eq!(result["completion_source"], "timeout", "{result}");
+    assert_eq!(result["host_state"], "working", "{result}");
+}
+
+/// Acceptance (P2.4): with Host state `done` and no matching text, `--for text
+/// --until` times out.
+#[test]
+fn text_ignores_a_done_host_state() {
+    let fake = FakeRex::start("rex-text-done");
+    prompt_block(
+        &fake,
+        json!({"lines": ["nothing"], "records": [{"state": "done", "updated_at": OLD}]}),
+    );
+    let result = wait_idle(
+        &fake,
+        &["--for", "text", "--until", "MARK", "--timeout", "1"],
+    );
+    assert_eq!(result["completion_source"], "timeout", "{result}");
+    assert_eq!(result["reason"], "timed_out", "{result}");
+}
+
+/// Acceptance (P2.3): with Host state `null`, `--for turn --fallback-until` ends on a
+/// screen that later matches with `completion_source: fallback_regex`; a quiet screen
+/// with no match times out.
+#[test]
+fn turn_with_null_host_state_ends_only_on_the_fallback_regex() {
+    let fake = FakeRex::start("rex-turn-fallback");
+    let block = prompt_block(&fake, json!({"lines": ["working on it"]}));
+    let result = wait_idle(
+        &fake,
+        &[
+            "--for",
+            "turn",
+            "--fallback-until",
+            "DONE",
+            "--timeout",
+            "2",
+        ],
+    );
+    assert_eq!(
+        result["completion_source"], "timeout",
+        "quiet screen: {result}"
+    );
+    assert!(result["host_state"].is_null(), "{result}");
+
+    fake.clear_log();
+    let mut child = spawn_cli(
+        &fake,
+        &[
+            "wait-idle",
+            "--target",
+            "a",
+            "--format",
+            "json",
+            "--for",
+            "turn",
+            "--fallback-until",
+            "DONE",
+            "--ready-stable-seconds",
+            "0",
+            "--timeout",
+            "30",
+        ],
+    );
+    await_status_reads(&fake, &mut child, 3);
+    fake.edit_block(&block, |block| block["lines"] = json!(["DONE"]));
+    let result = finish(child, "wait-idle --fallback-until");
+    assert_eq!(result["completion_source"], "fallback_regex", "{result}");
+}
+
+/// Acceptance (P2.3): after Host state was seen once, a later `null` keeps `--for
+/// turn` waiting until the timeout, also when the fallback regex is on screen; a
+/// failing status read is an error, not `null`.
+#[test]
+fn turn_keeps_waiting_after_host_state_turns_null_and_a_failed_read_errors() {
+    let fake = FakeRex::start("rex-turn-null-later");
+    let block = prompt_block(
+        &fake,
+        json!({"lines": ["READY"], "records": [{"state": "working", "updated_at": OLD}]}),
+    );
+    fake.clear_log();
+    let mut child = spawn_cli(
+        &fake,
+        &[
+            "wait-idle",
+            "--target",
+            "a",
+            "--format",
+            "json",
+            "--for",
+            "turn",
+            "--fallback-until",
+            "READY",
+            "--ready-stable-seconds",
+            "0",
+            "--timeout",
+            "3",
+        ],
+    );
+    await_status_reads(&fake, &mut child, 3);
+    fake.edit_block(&block, |block| block["records"] = json!([]));
+    let result = finish(child, "wait-idle --for turn null later");
+    assert_eq!(result["completion_source"], "timeout", "{result}");
+    assert!(result["host_state"].is_null(), "{result}");
+
+    fake.edit_block(&block, |block| block["status_fail"] = json!(true));
+    let out = fake.cli(&[
+        "wait-idle",
+        "--target",
+        "a",
+        "--format",
+        "json",
+        "--for",
+        "turn",
+        "--fallback-until",
+        "READY",
+        "--ready-stable-seconds",
+        "0",
+        "--timeout",
+        "3",
+    ]);
+    assert_eq!(out.status, 1, "{out:?}");
+    assert!(out.stderr.contains("program_status"), "{}", out.stderr);
+}
+
+/// Acceptance (P2.5): each refused combination exits 1, and `prompt` sends nothing.
+/// `--idle-seconds 2` equals its default and still counts as given.
+#[test]
+fn refused_wait_option_combinations_exit_1_before_any_transmission() {
+    let fake = FakeRex::start("rex-p25");
+    prompt_block(&fake, json!({"on_send": {"records": ["done"]}}));
+    let combinations: [&[&str]; 6] = [
+        &["--for", "turn", "--until", "x"],
+        &[
+            "--for",
+            "turn",
+            "--fallback-until",
+            "x",
+            "--idle-seconds",
+            "2",
+        ],
+        &["--for", "text"],
+        &["--for", "text", "--until", "x", "--idle-seconds", "2"],
+        &["--for", "text", "--until", "x", "--fallback-until", "y"],
+        &["--fallback-until", "x"],
+    ];
+    for options in combinations {
+        for verb in ["wait-idle", "prompt"] {
+            fake.clear_log();
+            let mut args = vec![verb, "--target", "a", "--timeout", "1"];
+            args.extend_from_slice(options);
+            if verb == "prompt" {
+                args.push("hello");
+            }
+            let out = fake.cli(&args);
+            assert_eq!(out.status, 1, "{args:?}: {out:?}");
+            for words in [&["api"][..], &["send-key"], &["send"], &["capture"]] {
+                assert!(fake.calls(words).is_empty(), "{args:?}: {:?}", fake.log());
+            }
+        }
+    }
+}
+
+/// Acceptance (P6.6, P6.7, P2.1): a Main record unchanged since before the send and a
+/// Subagent record in `working` written after the send: `prompt` ends at the timeout
+/// with `submit: accepted` and `turn_observed: false`.
+#[test]
+fn a_subagent_record_after_the_send_neither_confirms_nor_observes_the_turn() {
+    let fake = FakeRex::start("rex-subagent-send");
+    prompt_block(
+        &fake,
+        json!({
+            "records": [{"state": "idle", "updated_at": OLD}],
+            "on_send": {"records": [{"id": "s1", "state": "working"}]},
+        }),
+    );
+    let result = prompt(&fake, "2", "hello");
+    assert_eq!(result["reason"], "timed_out", "{result}");
+    assert_eq!(result["completion_source"], "timeout", "{result}");
+    assert_eq!(result["submit"], "accepted", "{result}");
+    assert_eq!(result["turn_observed"], false, "{result}");
+}
+
+/// Acceptance (P2.3, P6.8): with a stale terminal Main record from before the send,
+/// `prompt --for turn` keeps waiting; a Main record `done` after the send ends it with
+/// no `working` record seen first.
+#[test]
+fn prompt_for_turn_ignores_a_stale_terminal_main_record() {
+    let fake = FakeRex::start("rex-prompt-turn");
+    let block = prompt_block(
+        &fake,
+        json!({"records": [{"state": "done", "updated_at": OLD}]}),
+    );
+    let args = [
+        "prompt",
+        "--target",
+        "a",
+        "--format",
+        "json",
+        "--for",
+        "turn",
+        "--timeout",
+    ];
+    let mut stale = args.to_vec();
+    stale.extend(["2", "hello"]);
+    let result = json_payload(&fake.cli(&stale), "prompt --for turn stale");
+    assert_eq!(result["completion_source"], "timeout", "{result}");
+
+    fake.edit_block(&block, |block| {
+        block["on_send"] = json!({"records": ["done"]})
+    });
+    let mut fresh = args.to_vec();
+    fresh.extend(["20", "again"]);
+    let result = json_payload(&fake.cli(&fresh), "prompt --for turn fresh");
+    assert_eq!(result["completion_source"], "host_state", "{result}");
+    assert_eq!(result["host_state"], "done", "{result}");
+}
+
+/// Acceptance (P2.7): while Host state decides, a poll reads only `program_status`;
+/// no `capture` and no `size` call is made before the wait ends, and one capture gives
+/// `final_capture`.
+#[test]
+fn a_wait_decided_by_host_state_polls_only_program_status() {
+    let fake = FakeRex::start("rex-status-only");
+    let block = prompt_block(
+        &fake,
+        json!({"lines": ["S1"], "records": [{"state": "working", "updated_at": OLD}]}),
+    );
+    fake.clear_log();
+    let mut child = spawn_cli(
+        &fake,
+        &[
+            "wait-idle",
+            "--target",
+            "a",
+            "--format",
+            "json",
+            "--timeout",
+            "30",
+        ],
+    );
+    await_status_reads(&fake, &mut child, 3);
+    fake.edit_block(&block, |block| {
+        block["records"] = json!([{"state": "done", "updated_at": OLD}])
+    });
+    let result = finish(child, "wait-idle status-only");
+    assert_eq!(result["completion_source"], "host_state", "{result}");
+    assert_eq!(result["final_capture"], "S1\n", "{result}");
+    let log = fake.log();
+    let is = |call: &Vec<String>, method: &str| {
+        command_words(call) == ["block", "call"] && has(call, method)
+    };
+    let last_status = log
+        .iter()
+        .rposition(|call| is(call, "program_status"))
+        .expect("a program_status read");
+    let statuses = log.iter().filter(|call| is(call, "program_status")).count();
+    assert!(statuses >= 3, "{log:?}");
+    let captures: Vec<usize> = log
+        .iter()
+        .enumerate()
+        .filter(|(_, call)| command_words(call) == ["capture"])
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(captures.len(), 1, "{log:?}");
+    assert!(captures[0] > last_status, "{log:?}");
+    assert!(
+        log[..last_status].iter().all(|call| !is(call, "size")),
+        "{log:?}"
+    );
+}
+
+/// Acceptance (P2.6): the ending `host_state` is the snapshot that ended the wait, not
+/// a new read after it.
+#[test]
+fn the_result_reports_the_host_state_that_ended_the_wait() {
+    let fake = FakeRex::start("rex-snapshot");
+    prompt_block(
+        &fake,
+        json!({
+            "records": [{"state": "done", "updated_at": OLD}],
+            "on_capture": {"records": [{"state": "working", "updated_at": OLD}]},
+        }),
+    );
+    let result = wait_idle(&fake, &["--for", "turn", "--timeout", "10"]);
+    assert_eq!(result["completion_source"], "host_state", "{result}");
+    assert_eq!(result["host_state"], "done", "{result}");
+}
+
+
+// --- PRD-261212-0226-01 P1: Host state hold -------------------------------------------
+
+/// The `program_status` reads that replay a background subagent's own background-job
+/// end (PRD-261212-0226-01 Verification 4): Main `working` with a Subagent record
+/// `working`; one read of only Main `done`; Main and Subagent `working`; then Main
+/// `done`, which stays.
+fn background_job_end_reads() -> Value {
+    json!([
+        [{"state": "working"}, {"id": "s1", "state": "working"}],
+        [{"state": "done"}],
+        [{"state": "working"}, {"id": "s1", "state": "working"}],
+        [{"state": "done"}],
+    ])
+}
+
+fn status_reads(fake: &FakeRex) -> usize {
+    fake.calls(&["block", "call"])
+        .iter()
+        .filter(|call| has(call, "program_status"))
+        .count()
+}
+
+/// Check that a wait over [`background_job_end_reads`] ended on the held final `done`:
+/// every replayed read was made, and at least one more read held it.
+fn assert_ended_on_the_held_final_done(fake: &FakeRex, result: &Value, replayed_from: usize) {
+    assert_eq!(result["completion_source"], "host_state", "{result}");
+    assert_eq!(result["host_state"], "done", "{result}");
+    let reads = status_reads(fake);
+    assert!(reads >= replayed_from + 5, "{reads} reads: {:?}", fake.log());
+}
+
+/// Acceptance (P1, P2.3): the one short Main `done` at a background job's end does not
+/// end `wait-idle --for turn`; the held final `done` does.
+#[test]
+fn wait_for_turn_ends_only_on_the_held_done_after_a_background_job_end() {
+    let fake = FakeRex::start("rex-hold-turn");
+    prompt_block(&fake, json!({"status_seq": background_job_end_reads()}));
+    fake.clear_log();
+    let result = wait_idle(
+        &fake,
+        &["--for", "turn", "--ready-stable-seconds", "1", "--timeout", "30"],
+    );
+    assert_ended_on_the_held_final_done(&fake, &result, 0);
+}
+
+/// Acceptance (P1, PRD-261107-0825-01 P6.2): the same reads do not end a wait without
+/// `--for` before the held final `done`.
+#[test]
+fn wait_without_for_ends_only_on_the_held_done_after_a_background_job_end() {
+    let fake = FakeRex::start("rex-hold-plain");
+    prompt_block(&fake, json!({"status_seq": background_job_end_reads()}));
+    fake.clear_log();
+    let result = wait_idle(&fake, &["--ready-stable-seconds", "1", "--timeout", "30"]);
+    assert_ended_on_the_held_final_done(&fake, &result, 0);
+}
+
+/// Acceptance (P1, PRD-261112-2108-01 P6.8): after a send, the same reads end the
+/// `prompt` settle only on the held final `done`.
+#[test]
+fn prompt_settle_ends_only_on_the_held_done_after_a_background_job_end() {
+    let fake = FakeRex::start("rex-hold-prompt");
+    prompt_block(
+        &fake,
+        json!({
+            "records": [{"state": "idle", "updated_at": OLD}],
+            "on_send": {"status_seq": background_job_end_reads()},
+        }),
+    );
+    fake.clear_log();
+    let result = json_payload(
+        &fake.cli(&[
+            "prompt",
+            "--target",
+            "a",
+            "--ready-stable-seconds",
+            "1",
+            "--timeout",
+            "30",
+            "--format",
+            "json",
+            "hello",
+        ]),
+        "prompt hold",
+    );
+    // One read precedes the send.
+    assert_ended_on_the_held_final_done(&fake, &result, 1);
+}
+
+/// Acceptance (P1): a held Main `done` whose `updated_at` is long before the wait
+/// starts ends the wait only after the stable time, counted from the wait's first read.
+#[test]
+fn a_held_done_ends_the_wait_after_the_stable_time_and_not_before() {
+    let fake = FakeRex::start("rex-hold-time");
+    prompt_block(
+        &fake,
+        json!({"records": [{"state": "done", "updated_at": OLD}]}),
+    );
+    let result = wait_idle(
+        &fake,
+        &["--for", "turn", "--ready-stable-seconds", "1", "--timeout", "30"],
+    );
+    assert_eq!(result["completion_source"], "host_state", "{result}");
+    assert_eq!(result["host_state"], "done", "{result}");
+    let duration = result["duration_ms"].as_u64().unwrap();
+    assert!((1_000..10_000).contains(&duration), "{result}");
+}
+
+/// Acceptance (P1): a Main record that stays `done` but whose `updated_at` changes
+/// during the hold starts the hold again from the change.
+#[test]
+fn a_changed_updated_at_during_the_hold_starts_it_again() {
+    let fake = FakeRex::start("rex-hold-restart");
+    let first = json!([{"state": "done", "updated_at": "2020-01-01T00:00:01Z"}]);
+    // Four reads of the first record, well inside the 3 s stable time, then the changed
+    // record stays from the fifth read, at least four poll intervals (1 s) in. The hold
+    // starts again there, so the wait lasts at least 4 s; a hold counted from the first
+    // read would end near 3 s.
+    prompt_block(
+        &fake,
+        json!({"status_seq": [
+            first, first, first, first,
+            [{"state": "done", "updated_at": "2020-01-01T00:00:02Z"}],
+        ]}),
+    );
+    let result = wait_idle(
+        &fake,
+        &["--for", "turn", "--ready-stable-seconds", "3", "--timeout", "30"],
+    );
+    assert_eq!(result["completion_source"], "host_state", "{result}");
+    let duration = result["duration_ms"].as_u64().unwrap();
+    assert!(duration >= 3_750, "{result}");
+}
+
+/// Acceptance (P1, P2.3): a held Main `blocked` ends `--for turn` with `blocked`, after
+/// the stable time.
+#[test]
+fn a_held_blocked_ends_the_turn_wait_with_blocked() {
+    let fake = FakeRex::start("rex-hold-blocked");
+    prompt_block(
+        &fake,
+        json!({"records": [{"state": "blocked", "updated_at": OLD}]}),
+    );
+    let result = wait_idle(
+        &fake,
+        &["--for", "turn", "--ready-stable-seconds", "1.5", "--timeout", "30"],
+    );
+    assert_eq!(result["completion_source"], "host_state", "{result}");
+    assert_eq!(result["host_state"], "blocked", "{result}");
+    assert!(result["duration_ms"].as_u64().unwrap() >= 1_500, "{result}");
+}
+
+/// Acceptance (P1): a timeout that expires during the hold reports a timeout.
+#[test]
+fn a_timeout_during_the_hold_reports_a_timeout() {
+    let fake = FakeRex::start("rex-hold-timeout");
+    prompt_block(
+        &fake,
+        json!({"records": [{"state": "done", "updated_at": OLD}]}),
+    );
+    let result = wait_idle(
+        &fake,
+        &["--for", "turn", "--ready-stable-seconds", "5", "--timeout", "1"],
+    );
+    assert_eq!(result["completion_source"], "timeout", "{result}");
+    assert_eq!(result["reason"], "timed_out", "{result}");
+}
+
+/// Acceptance (P1): a timeout that expires before the poll that passes the hold wins;
+/// the wait reports a timeout, not a Host state end. The second read is slow, so the
+/// poll that passes the 1 s hold is the first poll after the 0.5 s timeout.
+#[test]
+fn a_timeout_that_expires_before_the_hold_passes_reports_a_timeout() {
+    let fake = FakeRex::start("rex-hold-timeout-race");
+    prompt_block(
+        &fake,
+        json!({"status_seq": [
+            [{"state": "done", "updated_at": OLD}],
+            {"sleep": 1.2, "records": [{"state": "done", "updated_at": OLD}]},
+        ]}),
+    );
+    let result = wait_idle(
+        &fake,
+        &["--for", "turn", "--ready-stable-seconds", "1", "--timeout", "0.5"],
+    );
+    assert_eq!(result["completion_source"], "timeout", "{result}");
+    assert_eq!(result["reason"], "timed_out", "{result}");
+}
+
+/// Acceptance (P1): `--ready-stable-seconds 0` ends on the first terminal read.
+#[test]
+fn a_zero_stable_time_ends_on_the_first_terminal_read() {
+    let fake = FakeRex::start("rex-hold-zero");
+    prompt_block(
+        &fake,
+        json!({"status_seq": [
+            [{"state": "done", "updated_at": OLD}],
+            [{"state": "working", "updated_at": OLD}],
+        ]}),
+    );
+    fake.clear_log();
+    let result = wait_idle(
+        &fake,
+        &["--for", "turn", "--ready-stable-seconds", "0", "--timeout", "5"],
+    );
+    assert_eq!(result["completion_source"], "host_state", "{result}");
+    assert_eq!(result["host_state"], "done", "{result}");
+    assert_eq!(status_reads(&fake), 1, "{:?}", fake.log());
+}
+
+/// Acceptance (P1, P2.7): the polls of the hold read only `program_status`; no capture
+/// and no `size` call is made before the wait ends, and one capture gives
+/// `final_capture`.
+#[test]
+fn the_hold_polls_read_only_program_status() {
+    let fake = FakeRex::start("rex-hold-status-only");
+    prompt_block(
+        &fake,
+        json!({"lines": ["S1"], "records": [{"state": "done", "updated_at": OLD}]}),
+    );
+    fake.clear_log();
+    let result = wait_idle(
+        &fake,
+        &["--for", "turn", "--ready-stable-seconds", "1", "--timeout", "30"],
+    );
+    assert_eq!(result["completion_source"], "host_state", "{result}");
+    let log = fake.log();
+    let is = |call: &Vec<String>, method: &str| {
+        command_words(call) == ["block", "call"] && has(call, method)
+    };
+    let last_status = log
+        .iter()
+        .rposition(|call| is(call, "program_status"))
+        .expect("a program_status read");
+    // The first read starts the hold; at least two more hold it for 1 s.
+    let statuses = log.iter().filter(|call| is(call, "program_status")).count();
+    assert!(statuses >= 3, "{log:?}");
+    assert!(
+        log[..last_status]
+            .iter()
+            .all(|call| !is(call, "size") && command_words(call) != ["capture"]),
+        "{log:?}"
+    );
+    let captures = log
+        .iter()
+        .filter(|call| command_words(call) == ["capture"])
+        .count();
+    assert_eq!(captures, 1, "{log:?}");
+}
+
+/// `agents.toml` for an agent `ttsurf` whose surface `s` is ready on `READY` and busy
+/// on `BUSY`, and a Pane record `a` for it.
+fn surface_block(fake: &FakeRex, lines: &[&str]) -> String {
+    std::fs::create_dir_all(fake.dir.join("config/tmux-tools")).unwrap();
+    std::fs::write(
+        fake.dir.join("config/tmux-tools/agents.toml"),
+        "[ttsurf]\nbinary = \"/bin/sh\"\ndefault_surface = \"s\"\n\n\
+         [ttsurf.surfaces.s]\nready_regex = \"^READY$\"\nbusy_regex = \"BUSY\"\n\n\
+         [ttsurf.access.default]\nargs = []\n",
+    )
+    .unwrap();
+    let block = prompt_block(fake, json!({"lines": lines}));
+    let path = fake.registry().join(INSTANCE).join("a.json");
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    record["agent"] = json!("ttsurf");
+    record["surface"] = json!("s");
+    std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+    block
+}
+
+/// Acceptance (P2.3): with Host state `null` and no `--fallback-until`, `--for turn`
+/// keeps waiting on an `unknown` screen and Readiness ends it with `surface`; with
+/// `--idle-seconds`, a quiet `unknown` screen ends with `screen_idle` and a `busy`
+/// screen never ends it.
+#[test]
+fn turn_with_null_host_state_follows_readiness_and_explicit_idle_detection() {
+    let fake = FakeRex::start("rex-turn-surface");
+    let block = surface_block(&fake, &["something else"]);
+    let result = wait_idle(&fake, &["--for", "turn", "--timeout", "2"]);
+    assert_eq!(result["completion_source"], "timeout", "unknown: {result}");
+
+    let result = wait_idle(
+        &fake,
+        &["--for", "turn", "--idle-seconds", "0.5", "--timeout", "10"],
+    );
+    assert_eq!(result["completion_source"], "screen_idle", "{result}");
+
+    fake.edit_block(&block, |block| block["lines"] = json!(["BUSY"]));
+    let result = wait_idle(
+        &fake,
+        &["--for", "turn", "--idle-seconds", "0.5", "--timeout", "2"],
+    );
+    assert_eq!(result["completion_source"], "timeout", "busy: {result}");
+
+    fake.edit_block(&block, |block| block["lines"] = json!(["READY"]));
+    let result = wait_idle(
+        &fake,
+        &[
+            "--for",
+            "turn",
+            "--ready-stable-seconds",
+            "0",
+            "--timeout",
+            "10",
+        ],
+    );
+    assert_eq!(result["completion_source"], "surface", "{result}");
+}
+
 // --- P7: notify, self, list, kill, launch, claude-teams ----------------------------------
 
 /// Acceptance (P7.1): `notify` exits 0 and reports it was not delivered on rex.
@@ -1714,6 +2499,337 @@ fn kill_closes_the_block_and_deletes_the_record() {
     assert!(fake.record(INSTANCE, "gone").is_none());
 }
 
+// --- PRD-261212-0226-01 P4: Resume command -----------------------------------------------
+
+const RESUME_UUID: &str = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
+
+/// P4.1, P4.2: `status` and `kill` report the `command` of the chosen
+/// `program_resume_records` record, also when Rex does not trust it, and `kill` reads it
+/// through `-s <block>` before it closes the block.
+#[test]
+fn status_and_kill_report_the_chosen_resume_command_even_when_untrusted() {
+    let fake = FakeRex::start("rex-resume");
+    let block = prompt_block(
+        &fake,
+        json!({"resume_records": [
+            {"chosen": false, "command": ["claude", "--continue"], "trusted": true},
+            {"chosen": true, "trusted": false, "untrusted_reason": "wrapped",
+             "command": ["claude", "--resume", RESUME_UUID]},
+        ]}),
+    );
+    let expected = json!(["claude", "--resume", RESUME_UUID]);
+    let status = json_payload(
+        &fake.cli(&["status", "--target", "a", "--format", "json"]),
+        "status",
+    );
+    assert_eq!(status["resume_command"], expected, "{status}");
+
+    fake.clear_log();
+    let killed = json_payload(
+        &fake.cli(&["kill", "--target", "a", "--format", "json"]),
+        "kill",
+    );
+    assert_eq!(killed["resume_command"], expected, "{killed}");
+    assert!(fake.block(&block).is_none());
+    let log = fake.log();
+    let read = log
+        .iter()
+        .position(|call| has(call, "program_resume_records"))
+        .unwrap_or_else(|| panic!("no resume read: {log:?}"));
+    assert_eq!(
+        flag_value(&log[read], "-s"),
+        Some(block.as_str()),
+        "{log:?}"
+    );
+    assert_eq!(
+        flag_value(&log[read], "-b"),
+        Some(block.as_str()),
+        "{log:?}"
+    );
+    let close = log
+        .iter()
+        .position(|call| command_words(call).starts_with(&["block".to_owned(), "close".to_owned()]))
+        .unwrap_or_else(|| panic!("no close: {log:?}"));
+    assert!(read < close, "the read must precede the close: {log:?}");
+}
+
+/// P4.1, P4.2: a failing `program_resume_records` read is `resume_command: null`; it
+/// never fails `status` and never stops `kill`, which closes the block and deletes the
+/// record.
+#[test]
+fn a_failing_resume_read_is_null_and_never_stops_status_or_kill() {
+    let fake = FakeRex::start("rex-resume-fail");
+    let block = prompt_block(
+        &fake,
+        json!({"resume_fail": true, "resume_records": [
+            {"chosen": true, "command": ["claude", "--resume", RESUME_UUID]},
+        ]}),
+    );
+    let out = fake.cli(&["status", "--target", "a", "--format", "json"]);
+    assert_eq!(out.status, 0, "{out:?}");
+    let status = json_payload(&out, "status");
+    assert!(
+        status.get("resume_command").is_some_and(Value::is_null),
+        "{status}"
+    );
+
+    let killed = json_payload(
+        &fake.cli(&["kill", "--target", "a", "--format", "json"]),
+        "kill",
+    );
+    assert!(
+        killed.get("resume_command").is_some_and(Value::is_null),
+        "{killed}"
+    );
+    assert!(
+        fake.calls(&["block", "call"])
+            .iter()
+            .any(|call| has(call, "program_resume_records")),
+        "{:?}",
+        fake.log()
+    );
+    assert!(fake.block(&block).is_none());
+    assert!(fake.record(INSTANCE, "a").is_none());
+    let rows = json_payload(&fake.cli(&["list", "--format", "json"]), "list");
+    assert!(
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["name"] != "a"),
+        "{rows}"
+    );
+}
+
+/// P4.1: a block whose `program_resume_records` has no chosen record reports
+/// `resume_command: null`.
+#[test]
+fn no_chosen_resume_record_is_null() {
+    let fake = FakeRex::start("rex-resume-none");
+    let block = prompt_block(
+        &fake,
+        json!({"resume_records": [
+            {"chosen": false, "command": ["claude", "--resume", RESUME_UUID]},
+        ]}),
+    );
+    let status = json_payload(
+        &fake.cli(&["status", "--target", "a", "--format", "json"]),
+        "status",
+    );
+    assert!(
+        status.get("resume_command").is_some_and(Value::is_null),
+        "{status}"
+    );
+    fake.edit_block(&block, |block| block["resume_records"] = json!([]));
+    let status = json_payload(
+        &fake.cli(&["status", "--target", "a", "--format", "json"]),
+        "status empty",
+    );
+    assert!(
+        status.get("resume_command").is_some_and(Value::is_null),
+        "{status}"
+    );
+}
+
+// --- PRD-261212-0226-01 P3: block addressing and lookup ----------------------------------
+
+/// The window of the block in [`SESSION2`] that [`far_block`] adds.
+const WINDOW2: &str = "window:00000000-0000-4000-8000-0000000000dd";
+
+/// A block registered as `far` in [`SESSION2`], a session other than the caller's.
+fn far_block(fake: &FakeRex) -> String {
+    fake.edit_server(INSTANCE, |server| {
+        server["sessions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"session_id": SESSION2, "label": "second"}))
+    });
+    let far = fake.add_block(
+        INSTANCE,
+        json!({
+            "session_id": SESSION2, "window_id": WINDOW2, "lines": ["F1", "F2"],
+            "modes": [2004], "on_send": {"records": ["done"]},
+        }),
+    );
+    fake.write_record(INSTANCE, "unset", "far", Some(&far));
+    far
+}
+
+/// Acceptance (P3.1): a registered block in a session other than the caller's is
+/// reached by name: `capture`, `status --format json` (with its session and window),
+/// and `prompt` act on it, and `kill` closes it and deletes its record. Every call that
+/// names the block passes `-s <block id>`.
+#[test]
+fn a_registered_block_in_another_session_is_reached_by_name() {
+    let fake = FakeRex::start("rex-far");
+    let far = far_block(&fake);
+
+    let out = fake.cli(&["capture", "--target", "far", "--all"]);
+    out.assert_success("capture far");
+    assert_eq!(out.stdout, "F1\nF2", "{out:?}");
+
+    let status = json_payload(
+        &fake.cli(&["status", "--target", "far", "--format", "json"]),
+        "status far",
+    );
+    assert_eq!(status["pane_id"], far.as_str(), "{status}");
+    assert_eq!(status["session"], SESSION2, "{status}");
+    assert_eq!(status["window"], WINDOW2, "{status}");
+
+    let result = json_payload(
+        &fake.cli(&[
+            "prompt",
+            "--target",
+            "far",
+            "--timeout",
+            "5",
+            "--format",
+            "json",
+            "hello",
+        ]),
+        "prompt far",
+    );
+    assert_eq!(result["submit"], "confirmed", "{result}");
+    assert_eq!(fake.block(&far).unwrap()["pasted"], json!(["hello"]));
+
+    fake.cli(&["kill", "--target", "far"])
+        .assert_success("kill far");
+    assert!(fake.block(&far).is_none(), "the block is closed");
+    assert!(
+        fake.record(INSTANCE, "far").is_none(),
+        "the record is deleted"
+    );
+    let rows = json_payload(&fake.cli(&["list", "--format", "json"]), "list");
+    assert!(
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["name"] != "far"),
+        "{rows}"
+    );
+
+    for call in fake.log() {
+        // A call names the block when any argument is its id (`-b`, or positional).
+        if has(&call, &far) {
+            assert_eq!(flag_value(&call, "-s"), Some(far.as_str()), "{call:?}");
+        }
+    }
+}
+
+/// Acceptance (P3.2): a block id that no session has, given as `status --target`, exits
+/// 1 in every output format with stderr that names the block id as not found.
+#[test]
+fn an_unknown_block_id_target_exits_1_naming_it_in_every_format() {
+    let fake = FakeRex::start("rex-unknown-block");
+    let missing = "block:00000000-0000-4000-8000-777777777777";
+    for format in ["concise", "json", "raw"] {
+        let out = fake.cli(&["status", "--target", missing, "--format", format]);
+        assert_eq!(out.status, 1, "{format}: {out:?}");
+        assert!(
+            out.stderr.contains(missing) && out.stderr.contains("not found"),
+            "{format}: {}",
+            out.stderr
+        );
+    }
+}
+
+/// Acceptance (P3.2): `status --target <name>` on a live block looks the block up with
+/// `rex block inspect` and runs no `rex ls` and no `rex block ls`.
+#[test]
+fn status_by_name_looks_up_one_block_with_inspect() {
+    let fake = FakeRex::start("rex-inspect");
+    let block = fake.add_block(INSTANCE, json!({}));
+    fake.write_record(INSTANCE, "unset", "a", Some(&block));
+    fake.clear_log();
+    json_payload(
+        &fake.cli(&["status", "--target", "a", "--format", "json"]),
+        "status a",
+    );
+    let inspects = fake.calls(&["block", "inspect"]);
+    assert!(!inspects.is_empty(), "{:?}", fake.log());
+    for inspect in &inspects {
+        assert!(has(inspect, "--json"), "{inspect:?}");
+    }
+    assert!(fake.calls(&["ls"]).is_empty(), "{:?}", fake.log());
+    assert!(fake.calls(&["block", "ls"]).is_empty(), "{:?}", fake.log());
+}
+
+/// Acceptance (P3.2, PRD-261107-0825-01 P4.5): a registered name whose block inspect
+/// answers `not found` is dead: the verb fails as an unknown name and the record is
+/// deleted; an inspect that fails any other way is an incomplete listing for that name,
+/// and the record stays.
+#[test]
+fn a_name_whose_block_inspect_fails_is_dead_or_incomplete() {
+    let fake = FakeRex::start("rex-inspect-fail");
+    fake.write_record(
+        INSTANCE,
+        "unset",
+        "gone",
+        Some("block:00000000-0000-4000-8000-999999999999"),
+    );
+    let out = fake.cli(&["capture", "--target", "gone"]);
+    assert_eq!(out.status, 1, "{out:?}");
+    assert!(
+        out.stderr.contains("no pane registered with name \"gone\""),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        fake.record(INSTANCE, "gone").is_none(),
+        "the record is deleted"
+    );
+
+    let block = fake.add_block(INSTANCE, json!({}));
+    fake.write_record(INSTANCE, "unset", "lost", Some(&block));
+    fake.edit_server(INSTANCE, |server| server["inspect_fail"] = json!(true));
+    let out = fake.cli(&["capture", "--target", "lost"]);
+    assert_eq!(out.status, 1, "{out:?}");
+    assert!(
+        out.stderr.contains("pane list incomplete: lost"),
+        "{}",
+        out.stderr
+    );
+    assert!(fake.record(INSTANCE, "lost").is_some(), "the record stays");
+}
+
+/// Acceptance (P3.3, PRD-261112-2108-01 P3.1): with only `REX_BLOCK` set, a no-split
+/// `launch` creates the block in the calling block's session; with none of
+/// `REX_SESSION`, `TMUX_TOOLS_REX_SESSION`, and `REX_BLOCK`, it exits 1 naming all
+/// three and creates nothing.
+#[test]
+fn a_new_window_falls_back_to_the_calling_blocks_session() {
+    let fake = FakeRex::start("rex-session-fallback");
+    fake.edit_server(INSTANCE, |server| {
+        server["sessions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"session_id": SESSION2, "label": "second"}))
+    });
+    fake.edit_block(CALLER, |block| block["session_id"] = json!(SESSION2));
+    fake.cli_with(
+        &["launch", "--name", "x", "--cmd", "true"],
+        &[],
+        &["REX_SESSION", "TMUX_TOOLS_REX_SESSION"],
+    )
+    .assert_success("launch from REX_BLOCK");
+    let creates = fake.creates();
+    assert_eq!(creates.len(), 1, "{creates:?}");
+    assert_eq!(command_words(&creates[0]), ["run"], "{creates:?}");
+    assert_eq!(flag_value(&creates[0], "-s"), Some(SESSION2), "{creates:?}");
+
+    fake.clear_log();
+    let out = fake.cli_with(
+        &["launch", "--name", "y", "--cmd", "true"],
+        &[("TMUX_TOOLS_HOST", "rex")],
+        &["REX_SESSION", "TMUX_TOOLS_REX_SESSION", "REX_BLOCK"],
+    );
+    assert_eq!(out.status, 1, "{out:?}");
+    for name in ["REX_SESSION", "TMUX_TOOLS_REX_SESSION", "REX_BLOCK"] {
+        assert!(out.stderr.contains(name), "{name}: {}", out.stderr);
+    }
+    assert!(fake.creates().is_empty(), "{:?}", fake.log());
+    assert!(fake.record(INSTANCE, "y").is_none());
+}
+
 /// P7.5: `launch` runs `(<command>); exec $SHELL`; `--bare` runs the command with no
 /// wrap.
 #[test]
@@ -1770,6 +2886,35 @@ if [ -n "${FAKE_CLAUDE_SPLIT-}" ]; then
 fi
 exit 0
 "#;
+
+/// PRD-261112-2108-01 P6.5, PRD-261108-0447-01 P2.7: below `api_revision` 37 the
+/// `claude-teams` Launcher fails open with `<reason>` `rex api revision <n> is older
+/// than 37` and creates no team directory.
+#[test]
+fn claude_teams_fails_open_below_api_revision_37() {
+    let fake = FakeRex::start("rex-claude-revision");
+    write_executable(&fake.dir.join("bin/claude"), FAKE_CLAUDE);
+    let args_file = fake.dir.join("claude-args");
+    let args_file_str = args_file.display().to_string();
+    fake.edit_server(INSTANCE, |server| server["api_revision"] = json!(36));
+    let out = fake.cli_with(
+        &["claude-teams"],
+        &[("FAKE_CLAUDE_ARGS", args_file_str.as_str())],
+        &[],
+    );
+    out.assert_success("claude-teams on revision 36");
+    assert_eq!(
+        out.stderr,
+        "claude-teams: no team: rex api revision 36 is older than 37; starting claude \
+         without teammate panes\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&args_file).unwrap(),
+        "--teammate-mode\nin-process\n"
+    );
+    let teams = fake.dir.join("state/tmux-tools/teams");
+    assert!(!teams.exists() || std::fs::read_dir(&teams).unwrap().next().is_none());
+}
 
 /// Acceptance (PRD-261115-0921-01 P2): `claude-teams` in a plain (unregistered) Rex
 /// block sets up a Team: no `claude-teams: no team` line, Claude gets `--teammate-mode
@@ -3438,8 +4583,20 @@ impl LiveRun {
     /// The CLI from the repository root (a directory Claude already trusts), with the
     /// operator's registry (`XDG_STATE_HOME` as inherited) and the run's agent config.
     fn cli(&self, args: &[&str]) -> CmdOutput {
+        self.cli_with(args, &[], &[])
+    }
+
+    /// [`LiveRun::cli`] with `set` added and `remove` removed after the run's
+    /// environment.
+    fn cli_with(&self, args: &[&str], set: &[(&str, &str)], remove: &[&str]) -> CmdOutput {
         let mut command = Command::new(BIN);
         self.env(&mut command);
+        for (key, value) in set {
+            command.env(key, value);
+        }
+        for key in remove {
+            command.env_remove(key);
+        }
         let child = command
             .args(args)
             .current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -3502,7 +4659,8 @@ impl LiveRun {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let capture =
-                String::from_utf8_lossy(&self.rex(&["capture", "-b", block]).stdout).into_owned();
+                String::from_utf8_lossy(&self.rex(&["capture", "-s", block, "-b", block]).stdout)
+                    .into_owned();
             if capture.contains(text) {
                 return;
             }
@@ -3531,7 +4689,7 @@ impl Drop for LiveRun {
         let close = |id: &str| {
             if id != self.caller {
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    self.rex(&["block", "close", id])
+                    self.rex(&["block", "close", "-s", id, id])
                 }));
             }
         };
@@ -3622,6 +4780,71 @@ fn rex_live_contract_suite() {
     assert_eq!(block["label"], split_name.as_str(), "{block}");
     println!("P8.4 --split v block {split} ({split_name}) is beside the caller: ok");
 
+    // PRD-261212-0226-01 P3: a block in another Rex session is reached by name from the
+    // caller: `capture` reads it, `status` reports its session, and `kill` closes it and
+    // deletes its record.
+    let other_session = run.rex_json(&["ls", "--json"])["sessions"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|session| session["session_id"].as_str().map(str::to_owned))
+        .find(|session| *session != run.session)
+        .expect("the live run needs a second Rex session on the default server");
+    let far_name = run.n("far");
+    let far_token = format!("FAR-{}", run.tag);
+    let far = run.pane_of(
+        &run.cli_with(
+            &[
+                "launch",
+                "--bare",
+                "--name",
+                &far_name,
+                "--cmd",
+                &format!("echo {far_token}; sleep 600"),
+                "--format",
+                "json",
+            ],
+            &[("TMUX_TOOLS_REX_SESSION", other_session.as_str())],
+            &["REX_SESSION"],
+        ),
+        "launch in another session",
+    );
+    let (session, _) = run.block(&far);
+    assert_eq!(session, other_session, "the block is in the other session");
+    run.wait_capture(&far, &far_token);
+    let out = run.cli(&["capture", "--target", &far_name, "--all"]);
+    out.assert_success("capture in another session");
+    assert!(out.stdout.contains(&far_token), "{out:?}");
+    let status = json_payload(
+        &run.cli(&["status", "--target", &far_name, "--format", "json"]),
+        "status in another session",
+    );
+    assert_eq!(status["pane_id"], far.as_str(), "{status}");
+    assert_eq!(status["session"], other_session.as_str(), "{status}");
+    run.cli(&["kill", "--target", &far_name])
+        .assert_success("kill in another session");
+    assert!(
+        run.all_blocks()
+            .iter()
+            .all(|(_, block)| block["block_id"] != far.as_str()),
+        "the block in the other session is closed"
+    );
+    // Killed and checked: the final P8.6 kill loop skips it.
+    run.names.borrow_mut().retain(|name| *name != far_name);
+    let rows = json_payload(
+        &run.cli(&["list", "--format", "json"]),
+        "list after far kill",
+    );
+    assert!(
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["name"] != far_name.as_str()),
+        "{rows}"
+    );
+    println!("PRD-261212-0226-01 P3 capture and kill of {far} in {other_session}: ok");
+
     // A literal send and a key send (P5.3).
     run.wait_capture(&split, "HEXECHO READY");
     run.cli(&["send", "--target", &split_name, "Hi"])
@@ -3700,6 +4923,281 @@ fn rex_live_contract_suite() {
         "the reply token {token}: {result}"
     );
     println!("P8.4 multi-line prompt to Claude, guaranteed delivery, reply {token}: ok");
+
+    // PRD-261212-0226-01 P2.1, P2.3: a background subagent keeps `wait-idle --for turn`
+    // waiting after the Main record's turn ends; it ends only after the subagent ends.
+    let addend = 271_828_u64;
+    let launched = (seed + addend).to_string();
+    let prompt = format!(
+        "Use the Agent tool with run_in_background set to true to start one subagent whose \
+         only task is to run the Bash command `sleep 45` and then reply OK. Do not wait \
+         for it. After you start it, reply with only the decimal sum of {seed} and {addend}."
+    );
+    json_payload(
+        &run.cli(&[
+            "prompt",
+            "--target",
+            &claude_name,
+            "--for",
+            "text",
+            "--until",
+            &launched,
+            "--ready-stable-seconds",
+            "0",
+            "--timeout",
+            "180",
+            "--format",
+            "json",
+            &prompt,
+        ]),
+        "prompt claude background subagent",
+    );
+    let watcher = {
+        let rex = run.rex.clone();
+        let claude = claude.clone();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = stop.clone();
+        let handle = std::thread::spawn(move || {
+            // The instant each poll last saw a Subagent record in `working`.
+            let mut last_working: Option<Instant> = None;
+            while !flag.load(std::sync::atomic::Ordering::SeqCst) {
+                let out = Command::new(&rex)
+                    .args([
+                        "--autostart=false",
+                        "block",
+                        "call",
+                        "-b",
+                        &claude,
+                        "program_status",
+                    ])
+                    .stdin(Stdio::null())
+                    .output();
+                if let Ok(out) = out {
+                    let value: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+                    let working = value["records"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|record| !record["id"].is_null() && record["state"] == "working");
+                    if working {
+                        last_working = Some(Instant::now());
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            last_working
+        });
+        (stop, handle)
+    };
+    let result = json_payload(
+        &run.cli(&[
+            "wait-idle",
+            "--target",
+            &claude_name,
+            "--for",
+            "turn",
+            "--timeout",
+            "300",
+            "--format",
+            "json",
+        ]),
+        "wait-idle --for turn background subagent",
+    );
+    let ended = Instant::now();
+    // Right after the wait ends, no Subagent record is `working`.
+    let records = run.rex_json(&["block", "call", "-b", &claude, "program_status"]);
+    watcher.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    let last_working = watcher.1.join().unwrap();
+    assert_eq!(result["completion_source"], "host_state", "{result}");
+    let last_working = last_working.expect("a Subagent record in `working` was seen");
+    assert!(
+        !records["records"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|record| !record["id"].is_null() && record["state"] == "working"),
+        "the wait ended while a subagent works: {records} {result}"
+    );
+    println!(
+        "P2 wait-idle --for turn ended {:.1}s after the last working Subagent record, \
+         after {} ms, host_state {}: ok",
+        ended.duration_since(last_working).as_secs_f64(),
+        result["duration_ms"],
+        result["host_state"]
+    );
+
+    // PRD-261212-0226-01 P1 and Verification 2: in each of 10 new turns, a background
+    // subagent waits on its own background shell job. `wait-idle --for turn` ends only
+    // after the subagent ends: no `program_status` read during the stable time after the
+    // wait shows a Subagent record in `working`.
+    let subagent_working = |records: &Value| {
+        records["records"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|record| !record["id"].is_null() && record["state"] == "working")
+    };
+    // Reads `program_status` every 300 ms until stopped, and counts the reads that
+    // show a Subagent record in `working`: the evidence that the subagent ran.
+    let watch_subagent = || {
+        let rex = run.rex.clone();
+        let claude = claude.clone();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = stop.clone();
+        let handle = std::thread::spawn(move || {
+            let mut working_reads = 0_usize;
+            while !flag.load(std::sync::atomic::Ordering::SeqCst) {
+                let out = Command::new(&rex)
+                    .args([
+                        "--autostart=false",
+                        "block",
+                        "call",
+                        "-b",
+                        &claude,
+                        "program_status",
+                    ])
+                    .stdin(Stdio::null())
+                    .output();
+                if let Ok(out) = out {
+                    let value: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+                    if subagent_working(&value) {
+                        working_reads += 1;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            working_reads
+        });
+        (stop, handle)
+    };
+    let runs = 10;
+    let mut failures = Vec::new();
+    for attempt in 1..=runs {
+        let addend = 314_159_u64 + attempt;
+        let launched = (seed + addend).to_string();
+        let prompt = format!(
+            "Use the Agent tool with run_in_background set to true to start one subagent \
+             whose only task is: start the Bash command `sleep 20` with run_in_background \
+             set to true, then wait until that background shell job has finished, then \
+             reply OK. Do not wait for the subagent. After you start it, reply with only \
+             the decimal sum of {seed} and {addend}."
+        );
+        // The watcher runs from before the turn is sent until the wait ends.
+        let watcher = watch_subagent();
+        let setup = json_payload(
+            &run.cli(&[
+                "prompt",
+                "--target",
+                &claude_name,
+                "--for",
+                "text",
+                "--until",
+                &launched,
+                "--ready-stable-seconds",
+                "0",
+                "--timeout",
+                "180",
+                "--format",
+                "json",
+                &prompt,
+            ]),
+            "prompt claude background shell job",
+        );
+        // A run whose setup did not complete (a timeout, or any end other than the
+        // `--until` text) does not count.
+        if setup["completion_source"] != "text" {
+            watcher.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = watcher.1.join();
+            println!("P1 run {attempt}/{runs}: setup did not complete: {setup}: FAILED");
+            failures.push(format!("run {attempt}: setup did not complete: {setup}"));
+            continue;
+        }
+        let result = json_payload(
+            &run.cli(&[
+                "wait-idle",
+                "--target",
+                &claude_name,
+                "--for",
+                "turn",
+                "--timeout",
+                "300",
+                "--format",
+                "json",
+            ]),
+            "wait-idle --for turn background shell job",
+        );
+        watcher.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        let working_before = watcher.1.join().unwrap();
+        // Read `program_status` for the stable time (the 2 s default) after the wait.
+        let after = Instant::now();
+        let mut working_after = Vec::new();
+        while after.elapsed() < Duration::from_secs(2) {
+            let records = run.rex_json(&["block", "call", "-b", &claude, "program_status"]);
+            if subagent_working(&records) {
+                working_after.push(records);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        // A run counts only when a Subagent record was seen `working` before the wait
+        // ended, and none is `working` after it.
+        let ok = result["completion_source"] == "host_state"
+            && working_before > 0
+            && working_after.is_empty();
+        println!(
+            "P1 run {attempt}/{runs}: wait-idle --for turn ended after {} ms, \
+             completion_source {}, host_state {}, Subagent `working` reads before the \
+             wait ended: {}, after the wait: {}: {}",
+            result["duration_ms"],
+            result["completion_source"],
+            result["host_state"],
+            working_before,
+            working_after.len(),
+            if ok { "ok" } else { "FAILED" }
+        );
+        if !ok {
+            failures.push(format!(
+                "run {attempt}: {result} working_before {working_before} {working_after:?}"
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "P1 Host state hold: {} of {runs} runs passed: {failures:?}",
+        runs as usize - failures.len()
+    );
+    println!("P1 Host state hold: {runs} of {runs} runs passed: ok");
+
+    // PRD-261212-0226-01 P4.2: `kill --format json` of the Claude pane reports the
+    // Resume command it read before the close, and it holds `--resume <uuid>`.
+    let killed = json_payload(
+        &run.cli(&["kill", "--target", &claude_name, "--format", "json"]),
+        "kill claude",
+    );
+    let resume: Vec<&str> = killed["resume_command"]
+        .as_array()
+        .unwrap_or_else(|| panic!("kill reports no resume_command: {killed}"))
+        .iter()
+        .map(|word| word.as_str().expect("a string word"))
+        .collect();
+    let uuid = resume
+        .iter()
+        .position(|word| *word == "--resume")
+        .and_then(|at| resume.get(at + 1))
+        .unwrap_or_else(|| panic!("no `--resume <uuid>` in {killed}"));
+    let is_uuid = uuid.len() == 36
+        && uuid.char_indices().all(|(at, c)| match at {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        });
+    assert!(is_uuid, "`--resume {uuid}` is not a uuid: {killed}");
+    assert!(
+        run.all_blocks()
+            .iter()
+            .all(|(_, block)| block["block_id"] != claude.as_str()),
+        "kill closed the Claude block"
+    );
+    run.names.borrow_mut().retain(|name| *name != claude_name);
+    println!("PRD-261212-0226-01 P4 kill of {claude} reports resume_command {resume:?}: ok");
 
     // P8.6: kill every created block, then neither `tmux-tools list` nor the Rex block
     // listing shows one.
