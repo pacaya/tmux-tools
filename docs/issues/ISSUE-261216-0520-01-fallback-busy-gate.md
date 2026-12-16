@@ -2,7 +2,7 @@
 id: ISSUE-261216-0520-01
 kind: issue
 category: bug
-status: ready-for-human
+status: ready-for-agent
 brief_contract: agent-brief.v3
 context: tmux-tools
 summary: with Host state null, a --fallback-until match counts only on polls where the Surface's busy_regex does not match; Claude's rich surface gets its native busy pattern; released as 0.12.1
