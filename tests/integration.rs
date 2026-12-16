@@ -13554,3 +13554,345 @@ fn spawn_agent_on_tmux_keeps_the_pane_command_of_a_binary_not_named_claude() {
         .cli(&["kill", "--target", &name])
         .assert_success("kill the pane");
 }
+
+// ---------------------------------------------------------------------------
+// ISSUE-261216-0520-01 — the `--for turn --fallback-until` match counts only on polls
+// where the surface's `busy_regex` does not match (PRD-261212-0226-01 P2.3), and a
+// plain `prompt` on a surface with only a `busy_regex` ends by Idle detection.
+// The fixture echoes the submitted text, so a fallback regex naming that text stays
+// on screen like a previous turn's ready line, while `--busy-on-submit` shows the
+// busy footer until the test sends the `ready` control command.
+// ---------------------------------------------------------------------------
+
+/// The text the fallback regex matches: it stays on screen from the submission on.
+#[cfg(feature = "test-fixtures")]
+const STALE_READY: &str = "STALE-DONE-MARK";
+
+/// How long the busy footer shows after submission; longer than the stable time.
+#[cfg(feature = "test-fixtures")]
+const BUSY_HOLD: Duration = Duration::from_secs(3);
+
+/// A registry with one `bgate` agent whose surface declares the patterns asked for.
+#[cfg(feature = "test-fixtures")]
+fn busy_gate_agents_toml(ready_regex: bool, busy_regex: bool) -> String {
+    let mut patterns = String::new();
+    if ready_regex {
+        patterns.push_str("ready_regex = \"^tt-fake-tui: ready: BG-READY$\"\n");
+    }
+    if busy_regex {
+        patterns.push_str("busy_regex = \"tt-fake-tui: busy: BG-BUSY\"\n");
+    }
+    format!(
+        r#"
+[bgate]
+binary = "{fake}"
+
+[bgate.surfaces.default]
+args = ["--ready", "BG-READY", "--busy", "BG-BUSY", "--busy-on-submit", "--echo-submit"]
+{patterns}
+[bgate.access.default]
+args = []
+"#,
+        fake = FAKE_TUI_BIN,
+    )
+}
+
+/// Spawn the `bgate` agent bare and wait for its ready footer.
+#[cfg(feature = "test-fixtures")]
+fn spawn_busy_gate_agent(
+    server: &IsolatedTmuxServer,
+    name: &str,
+    config: &AgentsConfig,
+    ready_regex: bool,
+    busy_regex: bool,
+) {
+    config.write_agents_toml(&busy_gate_agents_toml(ready_regex, busy_regex));
+    server
+        .cli_env(
+            &[
+                "spawn-agent",
+                "bgate",
+                "--bare",
+                "--name",
+                name,
+                "--format",
+                "json",
+            ],
+            config.xdg(),
+        )
+        .assert_success("spawn-agent bgate");
+    wait_for_pane_text(server, name, "ready: BG-READY", Duration::from_secs(5));
+}
+
+/// Run the CLI while a second thread ends the busy footer `hold` after the start.
+/// Returns the output, the instant the `ready` command was sent, and the instant the
+/// CLI returned.
+#[cfg(feature = "test-fixtures")]
+fn cli_while_busy_for(
+    server: &IsolatedTmuxServer,
+    name: &str,
+    args: &[&str],
+    xdg: &std::path::Path,
+    hold: Duration,
+) -> (CmdOutput, Instant, Instant) {
+    let pane = pane_id_by_name(server, name).expect("pane should exist");
+    thread::scope(|scope| {
+        let ready = scope.spawn(|| {
+            thread::sleep(hold);
+            let sent_at = Instant::now();
+            server
+                .tmux(&["send-keys", "-t", &pane, "-l", "ready"])
+                .assert_success("type the ready control command");
+            server
+                .tmux(&["send-keys", "-t", &pane, "Enter"])
+                .assert_success("submit the ready control command");
+            sent_at
+        });
+        let out = server.cli_env(args, xdg);
+        let ended_at = Instant::now();
+        let sent_at = ready.join().expect("ready thread should finish");
+        (out, sent_at, ended_at)
+    })
+}
+
+#[cfg(feature = "test-fixtures")]
+fn parse_json(out: &CmdOutput, what: &str) -> serde_json::Value {
+    out.assert_success(what);
+    serde_json::from_str(out.stdout.trim())
+        .unwrap_or_else(|error| panic!("{what} JSON should parse ({error}): {}", out.stdout))
+}
+
+/// Acceptance 1: with a `busy_regex`, the fallback match counts only once the busy
+/// text is gone, and then only after `--ready-stable-seconds`.
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn prompt_for_turn_fallback_does_not_end_while_the_busy_text_shows() {
+    let _serial = serial_guard();
+
+    if Command::new("tmux").arg("-V").output().is_err() {
+        eprintln!("SKIP: tmux not on PATH");
+        return;
+    }
+
+    let server = IsolatedTmuxServer::start_inside();
+    let config = AgentsConfig::new();
+    let name = format!("bgate-prompt-{}", std::process::id());
+    spawn_busy_gate_agent(&server, &name, &config, true, true);
+
+    let text = format!("go {STALE_READY}");
+    let (out, ready_sent, ended) = cli_while_busy_for(
+        &server,
+        &name,
+        &[
+            "prompt",
+            "--target",
+            &name,
+            &text,
+            "--for",
+            "turn",
+            "--fallback-until",
+            STALE_READY,
+            "--ready-stable-seconds",
+            "1",
+            "--timeout",
+            "20",
+            "--format",
+            "json",
+        ],
+        config.xdg(),
+        BUSY_HOLD,
+    );
+    let parsed = parse_json(&out, "prompt --for turn --fallback-until");
+    assert_eq!(
+        parsed["completion_source"].as_str(),
+        Some("fallback_regex"),
+        "payload: {parsed}"
+    );
+    assert_eq!(
+        parsed["turn_observed"].as_bool(),
+        Some(true),
+        "payload: {parsed}"
+    );
+    assert!(
+        ended >= ready_sent + Duration::from_secs(1),
+        "the wait must end no sooner than the stable time after the busy text is gone; \
+         ended {:?} after the ready command; payload: {parsed}",
+        ended.saturating_duration_since(ready_sent)
+    );
+}
+
+/// Acceptance 2: with no `busy_regex`, the fallback match ends the wait after the
+/// stable time while the busy text still shows, as before.
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn prompt_for_turn_fallback_without_busy_regex_ends_while_the_busy_text_shows() {
+    let _serial = serial_guard();
+
+    if Command::new("tmux").arg("-V").output().is_err() {
+        eprintln!("SKIP: tmux not on PATH");
+        return;
+    }
+
+    let server = IsolatedTmuxServer::start_inside();
+    let config = AgentsConfig::new();
+    let name = format!("bgate-nobusy-{}", std::process::id());
+    spawn_busy_gate_agent(&server, &name, &config, true, false);
+
+    let text = format!("go {STALE_READY}");
+    let (out, ready_sent, ended) = cli_while_busy_for(
+        &server,
+        &name,
+        &[
+            "prompt",
+            "--target",
+            &name,
+            &text,
+            "--for",
+            "turn",
+            "--fallback-until",
+            STALE_READY,
+            "--ready-stable-seconds",
+            "1",
+            "--timeout",
+            "20",
+            "--format",
+            "json",
+        ],
+        config.xdg(),
+        Duration::from_secs(6),
+    );
+    let parsed = parse_json(&out, "prompt --for turn --fallback-until");
+    assert_eq!(
+        parsed["completion_source"].as_str(),
+        Some("fallback_regex"),
+        "payload: {parsed}"
+    );
+    // The match is debounced: it ends no sooner than `--ready-stable-seconds 1`.
+    let duration_ms = parsed["duration_ms"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("duration_ms missing; payload: {parsed}"));
+    assert!(
+        duration_ms >= 1000,
+        "the fallback match must hold for the stable time; payload: {parsed}"
+    );
+    assert!(
+        ended < ready_sent,
+        "without a busy_regex the wait must end while the busy text still shows; payload: {parsed}"
+    );
+}
+
+/// Acceptance 3: `wait-idle --for turn --fallback-until` applies the same gate.
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn wait_idle_for_turn_fallback_does_not_end_while_the_busy_text_shows() {
+    let _serial = serial_guard();
+
+    if Command::new("tmux").arg("-V").output().is_err() {
+        eprintln!("SKIP: tmux not on PATH");
+        return;
+    }
+
+    let server = IsolatedTmuxServer::start_inside();
+    let config = AgentsConfig::new();
+    let name = format!("bgate-wait-{}", std::process::id());
+    spawn_busy_gate_agent(&server, &name, &config, true, true);
+
+    // Start a turn: the submitted text stays on screen and the busy footer shows.
+    let pane = pane_id_by_name(&server, &name).expect("pane should exist");
+    server
+        .tmux(&["send-keys", "-t", &pane, "-l", &format!("go {STALE_READY}")])
+        .assert_success("type the turn text");
+    server
+        .tmux(&["send-keys", "-t", &pane, "Enter"])
+        .assert_success("submit the turn text");
+    wait_for_pane_text(&server, &name, "busy: BG-BUSY", Duration::from_secs(5));
+
+    let (out, ready_sent, ended) = cli_while_busy_for(
+        &server,
+        &name,
+        &[
+            "wait-idle",
+            "--target",
+            &name,
+            "--for",
+            "turn",
+            "--fallback-until",
+            STALE_READY,
+            "--ready-stable-seconds",
+            "1",
+            "--timeout",
+            "20",
+            "--format",
+            "json",
+        ],
+        config.xdg(),
+        BUSY_HOLD,
+    );
+    let parsed = parse_json(&out, "wait-idle --for turn --fallback-until");
+    assert_eq!(
+        parsed["completion_source"].as_str(),
+        Some("fallback_regex"),
+        "payload: {parsed}"
+    );
+    assert!(
+        ended >= ready_sent + Duration::from_secs(1),
+        "the wait must end no sooner than the stable time after the busy text is gone; \
+         ended {:?} after the ready command; payload: {parsed}",
+        ended.saturating_duration_since(ready_sent)
+    );
+}
+
+/// Acceptance 4: `prompt` without `--for` and `--until` on a surface with a
+/// `busy_regex` and no `ready_regex` does not end while busy, and ends by Idle
+/// detection once the screen is static without the busy text.
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn prompt_on_a_busy_only_surface_ends_by_idle_detection_after_busy() {
+    let _serial = serial_guard();
+
+    if Command::new("tmux").arg("-V").output().is_err() {
+        eprintln!("SKIP: tmux not on PATH");
+        return;
+    }
+
+    let server = IsolatedTmuxServer::start_inside();
+    let config = AgentsConfig::new();
+    let name = format!("bgate-idle-{}", std::process::id());
+    spawn_busy_gate_agent(&server, &name, &config, false, true);
+
+    let (out, ready_sent, ended) = cli_while_busy_for(
+        &server,
+        &name,
+        &[
+            "prompt",
+            "--target",
+            &name,
+            "go plain",
+            "--idle-seconds",
+            "1",
+            "--timeout",
+            "15",
+            "--format",
+            "json",
+        ],
+        config.xdg(),
+        BUSY_HOLD,
+    );
+    let parsed = parse_json(&out, "prompt on a busy-only surface");
+    assert_eq!(
+        parsed["completion_source"].as_str(),
+        Some("screen_idle"),
+        "payload: {parsed}"
+    );
+    assert_eq!(
+        parsed["turn_observed"].as_bool(),
+        Some(true),
+        "payload: {parsed}"
+    );
+    assert!(
+        ended >= ready_sent + Duration::from_secs(1),
+        "the wait must not end while the busy text shows; ended {:?} after the ready \
+         command; payload: {parsed}",
+        ended.saturating_duration_since(ready_sent)
+    );
+}

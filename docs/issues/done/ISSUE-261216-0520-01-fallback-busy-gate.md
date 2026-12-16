@@ -2,9 +2,7 @@
 id: ISSUE-261216-0520-01
 kind: issue
 category: bug
-status: in-review
-claimed_by: implement-issue@agentmac
-claimed_at: 2026-12-16T08:07:44Z
+status: done
 brief_contract: agent-brief.v3
 context: tmux-tools
 summary: with Host state null, a --fallback-until match counts only on polls where the Surface's busy_regex does not match; Claude's rich surface gets its native busy pattern; released as 0.12.1
@@ -83,14 +81,21 @@ contract:
 
 **Test seam:** `prompt` and `wait-idle` `--format json` (`completion_source`, `turn_observed`) on a fake-TUI tmux pane; `tt-vendor-smoke` output and `core/src/agents/builtin.rs` `validated_version`; `tmux-tools --version`
 
-## Repair Notes
-
-- kind: decision
-- Attempt: claimed_by `implement-issue@agentmac`, claimed_at `2026-12-16T07:35:04Z`; ROUTE: claude — deepseek-suspended; TDD: red-green at `prompt`/`wait-idle` `--format json` on a fake-TUI tmux pane.
-- Environment context: /tmp/claude-cli-env-tmux-fallback-busy-gate.md sha256=e2c4fb8ca81e2b5f80ce53b3d795558e7776207bb99096277edd28cbea926db5
-- WIP: branch `wip/ISSUE-261216-0520-01-20261216T075833Z`, commit `72a35d06b3ca44776b8a0c8d0aeda637ccc67776` (fallback busy gate, `prompt` Idle rule, rich `busy_regex`, smoke changes, README, four fake-TUI tests, 0.12.1 bump; `validated_version` not re-stamped; not installed; not reviewed).
-- Failed check: P8 smoke `tt-vendor-smoke claude.rich` on claude 2.1.348 — `declared busy_regex never matched a generating frame within 90s` (two runs). Expected: the `busy_regex` matches during a turn. The smoke starts `rich` with the default access profile `--permission-mode plan`; in plan mode the turn footer is `⏸ plan mode on (shift+tab to cycle) · esc to interrupt · ← for agents`, so the end anchor in `(?m)· esc to interrupt\s*$` does not match. All other `rich` checks pass.
-- Maintainer choice: the claude `rich` `busy_regex` in the brief and ADR-260919-0146-01 `claude-rich-launch` item 4 consequence. Competing outcomes: (a) drop the end anchor, `· esc to interrupt`; (b) allow the suffix, `(?m)· esc to interrupt( · ← for agents)?\s*$`; (c) another pattern. The brief forbids changing the pattern in the run, so the chosen pattern updates the brief and the approval before resume.
-- Resume phase: after the decision and reapproval, restore the WIP commit, set the chosen pattern, re-run the P8 smoke for claude `rich` and re-stamp `validated_version`, then integrated review, full suite, and release install.
-
 ## Triage Notes
+
+## Code Review
+
+Review: `issue-261216-0520-01-code-review-20261216-082918.md` — Outcome: ACCEPTED
+
+## Resolution
+
+- Commit: `fix: with Host state null, a --fallback-until match counts only on polls where the Surface's busy_regex does not match; Claude's rich surface gets its native busy pattern; released as 0.12.1 (ISSUE-261216-0520-01)`
+- ROUTE: claude — deepseek-suspended (code-primary bug fix and release); TDD: red-green at `prompt`/`wait-idle` `--format json` on a fake-TUI tmux pane.
+- Repair attempts: 1. Attempt 1 stopped at the P8 smoke (`(?m)· esc to interrupt\s*$` does not match the plan-mode footer); the maintainer chose `(?m)· esc to interrupt(?: · [^·\n]*)*\s*$`; attempt 2 resumed from WIP `72a35d0`.
+- Review: one finding (M1, acceptance-2 test lacked the `duration_ms >= 1000` lower bound), fixed in correction batch 1 and verified by both reviewers; Outcome ACCEPTED.
+- P8 smoke `tt-vendor-smoke claude.rich` on claude 2.1.348 (canonical `/Users/agent/.local/share/claude/versions/2.1.348`, sha256 `a95db1e78c6bc8c8554f5b88f3db8876b0990f60947bfc394bfd6aab237dedfc`): RESULT PASS, every `rich` check; `validated_version` re-stamped to `claude 2.1.348`.
+- Suite: `cargo test --workspace --features test-fixtures` — PASS, 632 passed, 0 failed.
+- Install: `cargo install --path .`; `tmux-tools --version` → `tmux-tools 0.12.1`.
+- Environment context: /tmp/claude-cli-env-tmux-fallback-busy-gate.md sha256=e2c4fb8ca81e2b5f80ce53b3d795558e7776207bb99096277edd28cbea926db5
+- ENVIRONMENT_CONFLICT: `--registry planning-contracts.json` for `bundle-verify`; the CLI does not accept that flag on `bundle-verify`; verification ran without it and passed.
+- Date: 2026-12-16

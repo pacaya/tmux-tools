@@ -58,7 +58,8 @@ pub struct IdleConfig {
 #[derive(Clone, Debug, Default)]
 pub struct TurnWait {
     /// `--fallback-until`: only its debounced match ends the wait; Readiness and Idle
-    /// detection do not.
+    /// detection do not. A poll on which the surface's `busy_regex` matches does not
+    /// count as a match.
     pub fallback: Option<Regex>,
 }
 
@@ -378,12 +379,12 @@ pub fn wait_for_idle(pane_id: &str, cfg: &IdleConfig) -> Result<IdleOutcome> {
         // submission and settle. It is read from the pattern directly, not from the
         // classifier's outcome, so a busy match is still observed when both patterns
         // match (classifier `Unknown`).
-        if cfg
+        let busy_now = cfg
             .surface
             .as_ref()
             .and_then(|patterns| patterns.busy_regex.as_ref())
-            .is_some_and(|regex| regex.is_match(&stripped))
-        {
+            .is_some_and(|regex| regex.is_match(&stripped));
+        if busy_now {
             busy_seen = true;
         }
         let new_hash = xxh3_64(stripped.as_bytes());
@@ -447,10 +448,12 @@ pub fn wait_for_idle(pane_id: &str, cfg: &IdleConfig) -> Result<IdleOutcome> {
 
         // `--for turn --fallback-until` while Host state is `null` and none was seen:
         // only a debounced match of the fallback regex ends the wait; a quiet screen
-        // never does (PRD-261212-0226-01 P2.3).
+        // never does (PRD-261212-0226-01 P2.3). The match counts only on polls where the
+        // surface's `busy_regex` does not match, so a previous turn's ready line that is
+        // still on screen while the agent shows its busy text starts the debounce again.
         if let Some(fallback) = cfg.turn.as_ref().and_then(|turn| turn.fallback.as_ref()) {
             if fallback_debounce.observe(
-                fallback.is_match(&stripped),
+                !busy_now && fallback.is_match(&stripped),
                 now,
                 cfg.ready_stable_seconds,
             ) {
@@ -524,8 +527,9 @@ pub fn wait_for_idle(pane_id: &str, cfg: &IdleConfig) -> Result<IdleOutcome> {
         // patterns. A `Busy` classification suppresses it, so a static busy footer can only
         // end at `--timeout`; an `Idle` classification is completed by the ready debounce
         // above. `idle_on_unknown` gates the fallback: `wait-idle` allows it, while `prompt`
-        // disallows it whenever the surface supplies patterns, so an unknown capture there
-        // waits for a definite state or the timeout. Suppress it while an `--until` match is
+        // disallows it whenever the surface supplies a `ready_regex` (or, with `--until`,
+        // any pattern), so an unknown capture there waits for a definite state or the
+        // timeout. Suppress it while an `--until` match is
         // pending its debounce: a static pane that is currently matching is exactly what
         // would trip `Idle` early when `idle_seconds <= ready_stable_seconds`.
         if state == PaneState::Unknown
