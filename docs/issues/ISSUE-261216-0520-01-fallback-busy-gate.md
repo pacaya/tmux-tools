@@ -45,7 +45,7 @@ contract:
 
 **Required change:**
 - In the `--for turn --fallback-until` path, a poll on which the resolved Surface's `busy_regex` matches does not count as a fallback match and starts the debounce again. With no `busy_regex`, behavior is unchanged.
-- The built-in claude `rich` surface gets `busy_regex = (?m)· esc to interrupt\s*$` and no `ready_regex`. The pattern applies through the P3 classifier to every consumer: Readiness, Idle detection suppression, P5 `interrupt`, and Turn observation. The flat surface stays without patterns.
+- The built-in claude `rich` surface gets `busy_regex = (?m)· esc to interrupt(?: · [^·\n]*)*\s*$` (it matches the footer in bypass mode, `… · esc to interrupt`, and in plan mode, `… · esc to interrupt · ← for agents`) and no `ready_regex`. The pattern applies through the P3 classifier to every consumer: Readiness, Idle detection suppression, P5 `interrupt`, and Turn observation. The flat surface stays without patterns.
 - The P8 smoke (`src/bin/tt-vendor-smoke.rs`) measures the `rich` `busy_regex` per ADR-260919-0146-01 `claude-rich-launch` item 4. The full smoke for claude `rich` passes on the installed claude before `validated_version` is re-stamped with that version. A failing smoke blocks the release and returns the issue to the maintainer; the pattern is not changed.
 - `prompt` without `--for` and `--until` falls back to Idle detection when the resolved surface has no `ready_regex` and the capture is not `busy`, as `wait-idle` does (ADR-260919-0146-01: a `Busy` classification suppresses Idle detection). A surface with a `ready_regex` keeps today's `prompt` rule.
 - README states the gate in the wait-intent text (`--for turn` with `--fallback-until`) and the revised `prompt` Idle detection rule.
