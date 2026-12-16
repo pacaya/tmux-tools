@@ -13,7 +13,9 @@
 //!   `bracket_paste_flag`;
 //! - establishes idleness independently of the declared `ready_regex` (the pane
 //!   must hold its native boot chrome and stay unchanged for a fixed window), then
-//!   checks each declared `ready_regex`/`busy_regex` matches its state; the busy
+//!   checks each declared `ready_regex`/`busy_regex` matches its state (a surface
+//!   with only a `busy_regex`, such as `claude` `rich`, fails when it matches at
+//!   idle); the busy
 //!   phase samples every frame of the generating turn and fails if `ready_regex`
 //!   matches at any point between the first and last busy frame (rather than only
 //!   matching at the turn's completion);
@@ -35,6 +37,9 @@
 //! ```sh
 //! cargo run --features vendor-smoke --bin tt-vendor-smoke
 //! ```
+//!
+//! Pass `<agent>.<surface>` arguments (e.g. `claude.rich`) to check only those
+//! surfaces.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -100,9 +105,7 @@ const IN_SCOPE: &[InScope] = &[
         measure_resume: true,
         boot_evidence: r"Claude Code v",
         paste_evidence: PasteEvidence::Lines,
-        note: Some(
-            "claude's rich surface declares no readiness patterns; readiness falls back to idle detection",
-        ),
+        note: None,
     },
     InScope {
         agent: "claude",
@@ -186,9 +189,26 @@ fn run() -> Result<bool> {
     };
     let _ = tmux(&server, &["kill-server"]);
 
+    // Optional `<agent>.<surface>` arguments limit the run to those surfaces.
+    let only: Vec<String> = std::env::args().skip(1).collect();
+    for name in &only {
+        if !IN_SCOPE
+            .iter()
+            .any(|scope| format!("{}.{}", scope.agent, scope.surface) == *name)
+        {
+            bail!("{name} is not an in-scope surface (expected <agent>.<surface>)");
+        }
+    }
+    let selected: Vec<&InScope> = IN_SCOPE
+        .iter()
+        .filter(|scope| {
+            only.is_empty() || only.contains(&format!("{}.{}", scope.agent, scope.surface))
+        })
+        .collect();
+
     let mut failures: Vec<String> = Vec::new();
 
-    for scope in IN_SCOPE {
+    for scope in selected.iter().copied() {
         println!("\n=== {}.{} ===", scope.agent, scope.surface);
         match check_surface(&server, &registry, scope) {
             Ok(mut surface_failures) => failures.append(&mut surface_failures),
@@ -205,7 +225,7 @@ fn run() -> Result<bool> {
 
     println!("\n--- summary ---");
     if failures.is_empty() {
-        println!("all {} surfaces validated", IN_SCOPE.len());
+        println!("all {} surfaces validated", selected.len());
         Ok(true)
     } else {
         for failure in &failures {
@@ -319,7 +339,18 @@ fn check_surface(server: &Server, registry: &Registry, scope: &InScope) -> Resul
     // --- declared patterns against their states ------------------------------
     if let Some(patterns) = &patterns {
         let state = classify(&idle_capture, patterns);
-        if state == PaneState::Idle {
+        if patterns.ready_regex.is_none() {
+            // A busy-only surface (e.g. `claude` `rich`, ADR-260919-0146-01
+            // #claude-rich-launch item 4): the busy pattern must not match at idle.
+            if state == PaneState::Unknown {
+                pass("busy_regex does not match the independently-established idle capture");
+            } else {
+                failures.push(format!(
+                    "{}.{}: declared busy_regex matches the stable idle capture (classified {state:?})",
+                    scope.agent, scope.surface
+                ));
+            }
+        } else if state == PaneState::Idle {
             pass("ready_regex matches the independently-established idle capture (and busy_regex does not)");
         } else {
             failures.push(format!(
@@ -684,6 +715,9 @@ fn check_busy(
 
     match problem {
         Some(detail) => failures.push(format!("{}.{}: {detail}", scope.agent, scope.surface)),
+        None if patterns.ready_regex.is_none() => pass(
+            "busy_regex matched generating frames and not the settled frame after the turn",
+        ),
         None => pass(
             "busy_regex matched generating frames; ready_regex first matched only after the last busy frame",
         ),
@@ -892,7 +926,13 @@ fn check_large_paste(
         check_failures.push("the pane never settled after the paste".to_owned());
     }
     if let Some(patterns) = patterns {
-        if classify(&final_capture, patterns) != PaneState::Idle {
+        let state = classify(&final_capture, patterns);
+        // A busy-only surface classifies an idle pane as `Unknown`; it must not be busy.
+        if patterns.ready_regex.is_none() {
+            if state == PaneState::Busy {
+                check_failures.push("the pane classifies as busy after the paste".to_owned());
+            }
+        } else if state != PaneState::Idle {
             check_failures.push("the pane does not classify as idle after the paste".to_owned());
         }
     }

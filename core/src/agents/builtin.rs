@@ -111,22 +111,24 @@ fn build_all() -> BTreeMap<String, AgentSpec> {
                 // Two renderings. `rich` is Claude's own interface (prompt, status line,
                 // footer) in classic scroll mode and the pre-surface rendering; `flat` is
                 // the reduced screen-reader rendering.
-                // Neither ships readiness patterns: native chrome alone can't
-                // discriminate idle from busy — Claude Code's prompt glyph `❯` is empty
-                // in both states, and the permission-mode footer's `← for agents` suffix
-                // is present while generating too. `claude --ax-screen-reader` has no
-                // native ready/busy chrome at all, so the flat surface cannot satisfy
+                // `rich` ships a `busy_regex` and no `ready_regex`: while a turn runs the
+                // footer shows `· esc to interrupt`, last or followed by further `·`
+                // segments (plan mode: `· esc to interrupt · ← for agents`), and an idle
+                // session does not show it, but no native chrome marks idle — Claude Code's prompt glyph `❯`
+                // is empty in both states, and the permission-mode footer's `← for agents`
+                // suffix is present while generating too. Through the P3 classifier a
+                // capture is `busy` or `unknown`, so Idle detection ends a turn and the
+                // busy pattern suppresses it (and gates `interrupt`, Turn observation, and
+                // the `--for turn --fallback-until` match). `claude --ax-screen-reader` has
+                // no native ready/busy chrome at all, so the flat surface cannot satisfy
                 // P2's promotion bar (a measured pair) and claude keeps `rich` as its
                 // default. The status-line patterns the optional
                 // examples/claude-statusline/ setup emits stay opt-in, declared by the
                 // user in ~/.config/tmux-tools/agents.toml, where an agent-level
-                // `ready_regex` binds to the rich pre-surface rendering. With no patterns
-                // readiness falls back to idle detection, which is reliable here — the
-                // pane animates while Claude works and goes static only when the turn
-                // (including background subagents) is truly complete.
+                // `ready_regex` binds to the rich pre-surface rendering.
                 //
-                // The native declarations below (bracketed paste, quit hazard, resume)
-                // are measured by the P8 smoke
+                // The native declarations below (bracketed paste, quit hazard, resume, and
+                // the rich `busy_regex`) are measured by the P8 smoke
                 // (src/bin/tt-vendor-smoke.rs); re-run it and re-stamp
                 // `validated_version` when claude changes.
                 surfaces: BTreeMap::from([
@@ -147,11 +149,18 @@ fn build_all() -> BTreeMap<String, AgentSpec> {
                             // pasting. Measured live: C-c does not quit claude while idle.
                             bracketed_paste: true,
                             quit_when_idle: false,
-                            validated_version: Some("claude 2.1.325".to_owned()),
+                            // ADR-260919-0146-01#claude-rich-launch item 4: the footer's
+                            // `· esc to interrupt` segment shows only while a turn runs; it
+                            // is the last segment (bypass mode) or followed by others (plan
+                            // mode: `· ← for agents`). No `ready_regex`.
+                            busy_regex: Some(
+                                r"(?m)· esc to interrupt(?: · [^·\n]*)*\s*$".to_owned(),
+                            ),
+                            validated_version: Some("claude 2.1.348".to_owned()),
                             // Resume: `claude --resume <session-id>` (also `-r`), where the
                             // session id is a UUID. With no id claude opens an interactive
                             // session picker, which P6 refuses. Measured live by the P8
-                            // smoke against claude 2.1.325.
+                            // smoke against claude 2.1.348.
                             resume: resume("--resume {id}", UUID_SHAPE),
                             // Floor: one step above the 2026-08-01 cliff (at 14 rows a
                             // `ready_lines = 0` scan no longer finds the sentinel), measured
@@ -472,10 +481,51 @@ mod tests {
             "the flat surface cannot be promoted without a measured pattern pair"
         );
 
-        // The rich surface declares no patterns either; rich surfaces are not required
-        // to carry any.
-        assert_eq!(claude.surfaces["rich"].ready_regex, None);
-        assert!(!claude.surfaces["rich"].patterns_validated());
+        // The rich surface declares a busy pattern and no ready pattern
+        // (ADR-260919-0146-01#claude-rich-launch item 4), so it is not a measured pair.
+        let rich = &claude.surfaces["rich"];
+        assert_eq!(rich.ready_regex, None);
+        assert_eq!(
+            rich.busy_regex.as_deref(),
+            Some(r"(?m)· esc to interrupt(?: · [^·\n]*)*\s*$")
+        );
+        assert!(!rich.patterns_validated());
+    }
+
+    #[test]
+    fn claude_rich_busy_regex_classifies_turn_footers_busy_and_idle_footers_unknown() {
+        // ADR-260919-0146-01#claude-rich-launch item 4, through the P3 classifier. The
+        // footers are live claude frames: bypass mode ends with `· esc to interrupt`,
+        // plan mode adds `· ← for agents` after it.
+        use crate::idle::{classify, PaneState, SurfacePatterns};
+        let rich = &all()["claude"].surfaces["rich"];
+        let patterns = SurfacePatterns {
+            ready_regex: None,
+            ready_scan_lines: 1,
+            busy_regex: Some(regex::Regex::new(rich.busy_regex.as_deref().unwrap()).unwrap()),
+        };
+        let screen = |footer: &str| format!("✻ Thinking…\n\n❯ \n  {footer}\n");
+        for footer in [
+            "⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt",
+            "⏸ plan mode on (shift+tab to cycle) · esc to interrupt · ← for agents",
+        ] {
+            assert_eq!(
+                classify(&screen(footer), &patterns),
+                PaneState::Busy,
+                "{footer}"
+            );
+        }
+        for footer in [
+            "⏵⏵ bypass permissions on (shift+tab to cycle)",
+            "⏸ plan mode on (shift+tab to cycle)",
+            "⏸ plan mode on (shift+tab to cycle) · ← for agents",
+        ] {
+            assert_eq!(
+                classify(&screen(footer), &patterns),
+                PaneState::Unknown,
+                "{footer}"
+            );
+        }
     }
 
     #[test]
@@ -531,7 +581,7 @@ mod tests {
         let agents = all();
 
         let expected = [
-            ("claude", "rich", true, false, "claude 2.1.325"),
+            ("claude", "rich", true, false, "claude 2.1.348"),
             ("claude", "flat", true, false, "claude 2.1.325"),
             ("codex", "default", true, true, "codex-cli 0.168.0"),
         ];

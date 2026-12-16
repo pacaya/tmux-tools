@@ -130,10 +130,16 @@ pub fn run(args: &PromptArgs) -> Result<()> {
     let surface = surface_info_for(&pane)?;
     let declared_bracketed_paste = surface.as_ref().is_some_and(|info| info.bracketed_paste);
     let patterns = surface.and_then(|info| info.patterns);
-    // `prompt` settles by idle detection only when the classifier cannot be used at all —
-    // no surface, or a surface that supplies no patterns. With patterns present, an
-    // `Unknown` capture (neither or both matching) is never treated as idle.
-    let idle_on_unknown = patterns.is_none();
+    // `prompt` settles by idle detection when the classifier cannot recognize the end of
+    // a turn: no surface, a surface that supplies no patterns, or — without `--for` and
+    // `--until` (`--for` sets its own rule in `WaitOptions::apply`) — a surface that
+    // supplies no `ready_regex`, where a capture that is not `busy` is
+    // `Unknown` (as in `wait-idle`; a `Busy` classification still suppresses idle
+    // detection). With a `ready_regex` present, an `Unknown` capture (neither or both
+    // matching) is never treated as idle.
+    let idle_on_unknown = patterns
+        .as_ref()
+        .is_none_or(|patterns| args.until.is_none() && patterns.ready_regex.is_none());
     let mut cfg = IdleConfig {
         idle_seconds: validate_seconds(args.idle_seconds, "idle-seconds")?,
         poll_interval: Duration::from_millis(250),
