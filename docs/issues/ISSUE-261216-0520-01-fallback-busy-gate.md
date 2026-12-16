@@ -2,7 +2,9 @@
 id: ISSUE-261216-0520-01
 kind: issue
 category: bug
-status: ready-for-agent
+status: in-progress
+claimed_by: implement-issue@agentmac
+claimed_at: 2026-12-16T08:07:44Z
 brief_contract: agent-brief.v3
 context: tmux-tools
 summary: with Host state null, a --fallback-until match counts only on polls where the Surface's busy_regex does not match; Claude's rich surface gets its native busy pattern; released as 0.12.1
@@ -64,18 +66,18 @@ contract:
 
 **Out of scope:** Host-state paths on Rex, Herdr, and Orca; any other code change to `--for turn` without `--fallback-until`; skill text in repository `claude`; the user `~/.config/tmux-tools/agents.toml` and `examples/claude-statusline/`; the status-line and hook scripts; busy patterns for agents other than claude.
 
-## Context Pack — canonical at claim (2026-12-16T07:35:04Z)
+## Context Pack — canonical at claim (2026-12-16T08:07:44Z)
 
-**Contract approval:** `claim-20261216T073535Z` · canonical · revision check complete
+**Contract approval:** `claim-20261216T080744Z` · canonical · revision check complete
 
-**Issue binding:** `tmux-tools:ISSUE-261216-0520-01` · revision `d1c7e228d13dd56c652a0ca87610124ec252dd64` · sha256 `333d0ee7840451e73073f0ec2ba265682a049e958b7595e93fc900abe8764701`
+**Issue binding:** `tmux-tools:ISSUE-261216-0520-01` · revision `5efd78fb86497643c1db93c4503f4e95df6b7e78` · sha256 `0050416c990d63a8bb1b44767710226ba7e38030be8ae2d1b7e769df09d8546c`
 
 **Required source objects:**
-- `tmux-tools:PRD-261212-0226-01#p2-done` · revision `d3474bea1072dbaa95fcacf6ace5a525267a7c34` · sha256 `2f228442d06e2ee7949743d1bfd3f088e7e57082f9f4074315534a08d1b16051` · `objects/2f228442d06e2ee7949743d1bfd3f088e7e57082f9f4074315534a08d1b16051.md`
-- `tmux-tools:PRD-260918-0323-01#p8-smoke` · revision `d3474bea1072dbaa95fcacf6ace5a525267a7c34` · sha256 `e073a2a24ce3b5d9f9a1da38858e4f693c2f3ed2ce9a45c7698f024c39ca8bb2` · `objects/e073a2a24ce3b5d9f9a1da38858e4f693c2f3ed2ce9a45c7698f024c39ca8bb2.md`
-- `tmux-tools:PRD-260918-0323-01#p3-state` · revision `d3474bea1072dbaa95fcacf6ace5a525267a7c34` · sha256 `5a416456cdbf417d93cf1cf17af464fbffe97c0511e3dcac6f472eb9ac9d0435` · `objects/5a416456cdbf417d93cf1cf17af464fbffe97c0511e3dcac6f472eb9ac9d0435.md`
-- `tmux-tools:PRD-260918-0323-01#p5-interrupt` · revision `d3474bea1072dbaa95fcacf6ace5a525267a7c34` · sha256 `93a3ad0c6dbb6f2d5d789705ce3553cc2e325ea347ea6a1a55d50b4a9766297c` · `objects/93a3ad0c6dbb6f2d5d789705ce3553cc2e325ea347ea6a1a55d50b4a9766297c.md`
-- `tmux-tools:ADR-260919-0146-01#claude-rich-launch` · revision `d3474bea1072dbaa95fcacf6ace5a525267a7c34` · sha256 `cff22f618ced30fbd3b0c05b7973df97382a5168dbc0fac4243ee4b912485c7f` · `objects/cff22f618ced30fbd3b0c05b7973df97382a5168dbc0fac4243ee4b912485c7f.md`
+- `tmux-tools:PRD-261212-0226-01#p2-done` · revision `6b93fa15b34b874cfb5c876bf8b6b968a173d44c` · sha256 `2f228442d06e2ee7949743d1bfd3f088e7e57082f9f4074315534a08d1b16051` · `objects/2f228442d06e2ee7949743d1bfd3f088e7e57082f9f4074315534a08d1b16051.md`
+- `tmux-tools:PRD-260918-0323-01#p8-smoke` · revision `6b93fa15b34b874cfb5c876bf8b6b968a173d44c` · sha256 `e073a2a24ce3b5d9f9a1da38858e4f693c2f3ed2ce9a45c7698f024c39ca8bb2` · `objects/e073a2a24ce3b5d9f9a1da38858e4f693c2f3ed2ce9a45c7698f024c39ca8bb2.md`
+- `tmux-tools:PRD-260918-0323-01#p3-state` · revision `6b93fa15b34b874cfb5c876bf8b6b968a173d44c` · sha256 `5a416456cdbf417d93cf1cf17af464fbffe97c0511e3dcac6f472eb9ac9d0435` · `objects/5a416456cdbf417d93cf1cf17af464fbffe97c0511e3dcac6f472eb9ac9d0435.md`
+- `tmux-tools:PRD-260918-0323-01#p5-interrupt` · revision `6b93fa15b34b874cfb5c876bf8b6b968a173d44c` · sha256 `93a3ad0c6dbb6f2d5d789705ce3553cc2e325ea347ea6a1a55d50b4a9766297c` · `objects/93a3ad0c6dbb6f2d5d789705ce3553cc2e325ea347ea6a1a55d50b4a9766297c.md`
+- `tmux-tools:ADR-260919-0146-01#claude-rich-launch` · revision `6b93fa15b34b874cfb5c876bf8b6b968a173d44c` · sha256 `cff22f618ced30fbd3b0c05b7973df97382a5168dbc0fac4243ee4b912485c7f` · `objects/cff22f618ced30fbd3b0c05b7973df97382a5168dbc0fac4243ee4b912485c7f.md`
 
 **Bundle manifest:** `.planning-contracts/bundles/ISSUE-261216-0520-01/manifest.json`
 
