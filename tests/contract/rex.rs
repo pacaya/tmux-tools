@@ -2370,6 +2370,17 @@ fn the_hold_polls_read_only_program_status() {
             .all(|call| !is(call, "size") && command_words(call) != ["capture"]),
         "{log:?}"
     );
+    // From the first status read to the last, the hold makes no other Rex call.
+    let first_status = log
+        .iter()
+        .position(|call| is(call, "program_status"))
+        .expect("a program_status read");
+    assert!(
+        log[first_status..=last_status]
+            .iter()
+            .all(|call| is(call, "program_status")),
+        "{log:?}"
+    );
     let captures = log
         .iter()
         .filter(|call| command_words(call) == ["capture"])
