@@ -91,3 +91,10 @@ contract:
 **Bundle manifest:** `.planning-contracts/bundles/ISSUE-261222-0718-01/manifest.json`
 
 **Test seam:** the CLI: recorded arguments of a stub `agy`, stdout and exit code of `spawn-agent`, `list`, `wait-idle`, `status` and `interrupt` on tmux, and the `tt-vendor-smoke agy.default` result
+
+## Code Review
+
+Review: `issue-261222-0718-01-code-review-20261223-054422.md` — Outcome: ACCEPTED
+
+Scope proposal, not fixed:
+- CODEX-1 — CHANGE: make `tt-vendor-smoke` press the declared interrupt key repeatedly at idle, so that a surface whose key quits on the second press (as `C-c` does on `agy`) cannot declare `quit_when_idle = false`. OWNER: maintainer.
