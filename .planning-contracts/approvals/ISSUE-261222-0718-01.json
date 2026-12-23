@@ -1,5 +1,5 @@
 {
-  "approval_id": "claim-20261223T050950Z",
+  "approval_id": "review-20261223T052826Z",
   "impact_disposition": {
     "checked_revisions": [
       {
@@ -36,8 +36,8 @@
     "status": "accepted"
   },
   "issue": {
-    "revision": "a0897a69f245c46c229893cf080deb3f3b5b18c5",
-    "sha256": "ecff2400ec1f12a8a7a9394ad91bef88245351451fc2fd9a05d3d964dba89412",
+    "revision": "fb145d5cdc8cc9538f59ba825f8059d87caa677c",
+    "sha256": "5aca50d526d008c7fe572b807df92ef0815e763769923aff3e98baf14516b8a6",
     "target": "tmux-tools:ISSUE-261222-0718-01"
   },
   "resolution_mode": "canonical",
