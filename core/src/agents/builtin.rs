@@ -247,11 +247,12 @@ fn build_all() -> BTreeMap<String, AgentSpec> {
                 name: "agy".to_owned(),
                 binary: "agy".to_owned(),
                 interaction_patterns: Vec::new(),
-                // Antigravity CLI (`agy`). Its bottom-most non-blank line reads
-                // `? for shortcuts` when idle and `esc to cancel` while generating —
-                // a clean idle/busy discriminator on the bottom line, so ready_lines
-                // stays at the default. agy has NO interactive read-only mode, so there
-                // is no `read-only` profile — only the two autonomy levels it supports.
+                // Antigravity CLI (`agy`). With no mode argument it starts in the user's
+                // saved agent mode, which is Auto by default: Auto edits files and runs
+                // commands that it judges safe without asking, so `default` and
+                // `workspace-write` are not approval-gated. There is no `read-only`
+                // profile: `--mode plan` asks for approval before it acts but does not
+                // block writes, and `agy -p` can write files.
                 access_profiles: BTreeMap::from([
                     ("default".to_owned(), profile(&[])),
                     ("workspace-write".to_owned(), profile(&[])),
@@ -267,7 +268,35 @@ fn build_all() -> BTreeMap<String, AgentSpec> {
                 surfaces: BTreeMap::from([(
                     "default".to_owned(),
                     Surface {
+                        // The bottom-most non-blank line is a footer: it starts with
+                        // `? for shortcuts` when idle and with `esc to cancel` while
+                        // generating, so ready_lines stays at the default. With text in
+                        // the input box it shows neither.
                         ready_regex: Some("\\? for shortcuts".to_owned()),
+                        // busy_regex is tested against the whole capture, so it is
+                        // anchored to the last non-blank line. An approval prompt's
+                        // footer starts with the same words and also shows `⚑`; it does
+                        // not match, so the pane is `unknown` and Idle detection ends
+                        // the wait.
+                        busy_regex: Some(r"(?m)^esc to cancel[^⚑\n]*\s*\z".to_owned()),
+                        // Measured live by the P8 smoke (src/bin/tt-vendor-smoke.rs);
+                        // re-run it and re-stamp the version when agy changes.
+                        bracketed_paste: true,
+                        // Escape stops a turn and does not quit an idle agy. C-c is not
+                        // used: after one C-c at idle, a second one quits agy.
+                        interrupt_key: "Escape".to_owned(),
+                        quit_when_idle: false,
+                        validated_version: Some("agy 1.6.3".to_owned()),
+                        // Resume: `agy --conversation <uuid>`. An unknown UUID starts a
+                        // new conversation with a warning.
+                        resume: resume("--conversation {id}", UUID_SHAPE),
+                        // Floor, measured against this surface's ready_regex/ready_lines
+                        // on agy 1.6.2 and 1.6.3: the width is one step above the cliff
+                        // (ready at 15 columns, not at 14). agy has no height cliff, so
+                        // the height takes the 9 rows of codex and cursor. Changing
+                        // ready_regex or ready_lines invalidates it.
+                        min_cols: Some(16),
+                        min_rows: Some(9),
                         ..Surface::default()
                     },
                 )]),
@@ -278,9 +307,9 @@ fn build_all() -> BTreeMap<String, AgentSpec> {
     ])
 }
 
-/// The measured identifier shape of the session IDs `claude` and `codex` accept: a
-/// canonical UUID. Both open an interactive session picker when no identifier is
-/// supplied, which P6's validation exists to avoid.
+/// The measured identifier shape of the session IDs `claude`, `codex` and `agy` accept: a
+/// canonical UUID. `claude` and `codex` open an interactive session picker when no
+/// identifier is supplied, which P6's validation exists to avoid.
 const UUID_SHAPE: &str =
     "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$";
 
@@ -390,7 +419,7 @@ mod tests {
         assert!(agents["cursor"].access_profiles.contains_key("full-access"));
         assert_eq!(agents["cursor"].binary, "cursor-agent");
 
-        // agy has no read-only tier (no interactive read-only mode).
+        // agy has no read-only tier: `--mode plan` does not block writes.
         assert!(agents["agy"].access_profiles.contains_key("default"));
         assert!(agents["agy"]
             .access_profiles
@@ -456,6 +485,7 @@ mod tests {
             Some("\\? for shortcuts")
         );
         assert_eq!(agents["agy"].surfaces["default"].ready_lines, None);
+        assert!(agents["agy"].surfaces["default"].patterns_validated());
     }
 
     #[test]
@@ -529,6 +559,30 @@ mod tests {
     }
 
     #[test]
+    fn agy_busy_regex_matches_only_a_last_line_that_starts_with_the_busy_words() {
+        use crate::idle::{classify, PaneState, SurfacePatterns};
+        let agy = &all()["agy"].surfaces["default"];
+        let patterns = SurfacePatterns {
+            ready_regex: Some(regex::Regex::new(agy.ready_regex.as_deref().unwrap()).unwrap()),
+            ready_scan_lines: 1,
+            busy_regex: Some(regex::Regex::new(agy.busy_regex.as_deref().unwrap()).unwrap()),
+        };
+        let screen = |last: &str| format!("> count\n────\n>\n────\n{last}\n\n");
+        assert_eq!(
+            classify(
+                &screen("esc to cancel          auto · Gemini Neon · high"),
+                &patterns
+            ),
+            PaneState::Busy
+        );
+        assert_eq!(
+            classify(&screen("press esc to cancel"), &patterns),
+            PaneState::Unknown,
+            "the words in the middle of the last line are not the generating footer"
+        );
+    }
+
+    #[test]
     fn claude_rich_launches_in_classic_scroll_mode() {
         // ADR-260919-0146-01#claude-rich-launch item 1: two argv items that turn off
         // a user-level CLAUDE_CODE_NO_FLICKER=1 through Claude's own settings merge.
@@ -581,11 +635,12 @@ mod tests {
         let agents = all();
 
         let expected = [
-            ("claude", "rich", true, false, "claude 2.1.348"),
-            ("claude", "flat", true, false, "claude 2.1.325"),
-            ("codex", "default", true, true, "codex-cli 0.168.0"),
+            ("claude", "rich", true, false, "C-c", "claude 2.1.348"),
+            ("claude", "flat", true, false, "C-c", "claude 2.1.325"),
+            ("codex", "default", true, true, "C-c", "codex-cli 0.168.0"),
+            ("agy", "default", true, false, "Escape", "agy 1.6.3"),
         ];
-        for (name, surface_name, bracketed_paste, quit_when_idle, version) in expected {
+        for (name, surface_name, bracketed_paste, quit_when_idle, key, version) in expected {
             let surface = &agents[name].surfaces[surface_name];
             assert_eq!(
                 surface.bracketed_paste, bracketed_paste,
@@ -601,29 +656,30 @@ mod tests {
                 "{name}.{surface_name} validated-version stamp"
             );
             assert_eq!(
-                surface.interrupt_key, "C-c",
-                "{name}.{surface_name} ships C-c as the interrupt key"
+                surface.interrupt_key, key,
+                "{name}.{surface_name} interrupt key"
             );
         }
 
-        // cursor and agy are out of scope and keep ISSUE-260918-0525-02's values: a
-        // single unvalidated surface with no busy pattern and no stamp.
-        for name in ["cursor", "agy"] {
-            let surface = &agents[name].surfaces["default"];
-            assert!(!surface.bracketed_paste, "{name} bracketed-paste unchanged");
-            assert!(!surface.quit_when_idle, "{name} quit hazard unchanged");
-            assert_eq!(surface.validated_version, None, "{name} stays unstamped");
-            assert!(surface.busy_regex.is_none(), "{name} keeps no busy_regex");
-            assert!(!surface.patterns_validated());
-        }
+        // cursor is out of scope and keeps ISSUE-260918-0525-02's values: a single
+        // unvalidated surface with no busy pattern and no stamp.
+        let cursor = &agents["cursor"].surfaces["default"];
+        assert!(!cursor.bracketed_paste, "cursor bracketed-paste unchanged");
+        assert!(!cursor.quit_when_idle, "cursor quit hazard unchanged");
+        assert_eq!(cursor.validated_version, None, "cursor stays unstamped");
+        assert!(cursor.busy_regex.is_none(), "cursor keeps no busy_regex");
+        assert!(!cursor.patterns_validated());
 
-        // Resume syntax is read from the live binary; cursor and agy keep
+        // Resume syntax is read from the live binary; cursor keeps
         // ISSUE-260918-0525-02's values (no measured resume declaration).
         for (name, agent) in agents {
             for (surface_name, surface) in &agent.surfaces {
                 let expected_resume = matches!(
                     (name.as_str(), surface_name.as_str()),
-                    ("claude", "rich") | ("claude", "flat") | ("codex", "default")
+                    ("claude", "rich")
+                        | ("claude", "flat")
+                        | ("codex", "default")
+                        | ("agy", "default")
                 );
                 assert_eq!(
                     surface.resume.is_some(),
@@ -642,6 +698,7 @@ mod tests {
                 let expected = match (name.as_str(), surface_name.as_str()) {
                     ("codex", "default") => (Some(58), Some(9)),
                     ("cursor", "default") => (Some(36), Some(9)),
+                    ("agy", "default") => (Some(16), Some(9)),
                     ("claude", "rich") => (Some(26), Some(16)),
                     _ => (None, None),
                 };
@@ -683,8 +740,15 @@ mod tests {
         assert_eq!(codex.syntax, "resume {id}");
         assert!(regex::Regex::new(&codex.id_regex).unwrap().is_match(uuid));
 
-        // cursor and agy were not measured, so they declare no resume syntax.
+        // agy resumes by its conversation flag.
+        let agy = agents["agy"].surfaces["default"]
+            .resume
+            .as_ref()
+            .expect("agy.default should declare resume");
+        assert_eq!(agy.syntax, "--conversation {id}");
+        assert!(regex::Regex::new(&agy.id_regex).unwrap().is_match(uuid));
+
+        // cursor was not measured, so it declares no resume syntax.
         assert!(agents["cursor"].surfaces["default"].resume.is_none());
-        assert!(agents["agy"].surfaces["default"].resume.is_none());
     }
 }

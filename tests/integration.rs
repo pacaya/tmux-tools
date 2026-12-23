@@ -8962,6 +8962,7 @@ fn readme_documents_surface_floors_and_their_limits() {
         "`codex` `default`",
         "`cursor` `default`",
         "`claude` `rich`",
+        "`agy` `default` | 16×9",
         "status-line pattern",
         "`ready_regex`",
         "`ready_lines`",
@@ -13920,4 +13921,217 @@ fn prompt_on_a_busy_only_surface_ends_by_idle_detection_after_busy() {
          command; payload: {parsed}",
         ended.saturating_duration_since(ready_sent)
     );
+}
+
+// ---------------------------------------------------------------------------
+// ISSUE-261222-0718-01 — the built-in `agy` `default` surface: resume syntax, busy
+// pattern, interrupt key and floor. A stub replaces the binary; every other value is
+// the shipped one. The live CLI is checked by `tt-vendor-smoke agy.default`.
+// ---------------------------------------------------------------------------
+
+/// Acceptance 1: `--resume <uuid>` reaches `agy` as `--conversation <uuid>`.
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn builtin_agy_maps_resume_to_its_conversation_flag() {
+    let _serial = serial_guard();
+    let server = IsolatedTmuxServer::start_inside();
+    let config = AgentsConfig::new();
+    let log = config.xdg().join("argv.log");
+    let stub = write_argv_stub(&config, &log);
+    config.write_agents_toml(&format!("[agy]\nbinary = \"{}\"\n", stub.display()));
+
+    let uuid = "0123abcd-4567-89ab-cdef-0123456789ab";
+    let name = format!("agy-resume-{}", std::process::id());
+    server
+        .cli_env(
+            &[
+                "spawn-agent",
+                "agy",
+                "--resume",
+                uuid,
+                "--bare",
+                "--name",
+                &name,
+            ],
+            config.xdg(),
+        )
+        .assert_success("spawn-agent agy --resume <uuid>");
+
+    assert_eq!(
+        wait_for_argv_stub(&log, Duration::from_secs(5)),
+        vec!["--conversation".to_owned(), uuid.to_owned()]
+    );
+    assert_eq!(
+        pane_option(&server, &name, "@tt-surface-unvalidated"),
+        "",
+        "the surface-supplied resume argument must not mark the pane surface-unvalidated"
+    );
+}
+
+/// Acceptance 2: an identifier that is not a canonical UUID fails and creates no pane.
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn builtin_agy_rejects_a_resume_identifier_that_is_not_a_uuid() {
+    let _serial = serial_guard();
+    let server = IsolatedTmuxServer::start_inside();
+    let config = AgentsConfig::new();
+    let log = config.xdg().join("argv.log");
+    let stub = write_argv_stub(&config, &log);
+    config.write_agents_toml(&format!("[agy]\nbinary = \"{}\"\n", stub.display()));
+
+    let list = || {
+        let out = server.cli_env(&["list", "--all", "--format", "json"], config.xdg());
+        out.assert_success("list");
+        out.stdout
+    };
+    let before = list();
+    // The second identifier is a UUID without its last group: hex digits and hyphens only.
+    for id in ["not-a-uuid", "0123abcd-4567-89ab-cdef"] {
+        let spawn = server.cli_env(
+            &["spawn-agent", "agy", "--resume", id, "--bare"],
+            config.xdg(),
+        );
+        assert_ne!(spawn.status, 0, "{id}: stdout: {:?}", spawn.stdout);
+        assert!(
+            spawn.stderr.contains(id) && spawn.stderr.contains("shape"),
+            "{id}: the failure must be the identifier-shape refusal; stderr: {:?}",
+            spawn.stderr
+        );
+        assert_eq!(list(), before, "{id}: `list` must show no new pane");
+        assert!(!log.exists(), "{id}: the agent binary must not be launched");
+    }
+}
+
+/// Spawn an `agy` pane whose stub prints `screen` once and then never changes it, and
+/// run `wait-idle --format json` with `extra` on it.
+#[cfg(feature = "test-fixtures")]
+fn wait_idle_on_static_agy_screen(tag: &str, screen: &str, extra: &[&str]) -> serde_json::Value {
+    let server = IsolatedTmuxServer::start_inside();
+    let config = AgentsConfig::new();
+    let stub = config.write_executable(
+        "agy-stub.sh",
+        &format!("#!/bin/sh\ncat <<'SCREEN'\n{screen}\nSCREEN\nexec sleep 300\n"),
+    );
+    config.write_agents_toml(&format!("[agy]\nbinary = \"{}\"\n", stub.display()));
+    let name = format!("agy-{tag}-{}", std::process::id());
+    server
+        .cli_env(
+            &["spawn-agent", "agy", "--bare", "--name", &name],
+            config.xdg(),
+        )
+        .assert_success("spawn-agent agy");
+    let footer = screen.lines().last().unwrap().trim_end();
+    wait_for_pane_text(&server, &name, footer, Duration::from_secs(5));
+
+    let mut args = vec!["wait-idle", "--target", &name, "--format", "json"];
+    args.extend_from_slice(extra);
+    let out = server.cli_env(&args, config.xdg());
+    parse_json(&out, "wait-idle on a static agy screen")
+}
+
+/// Acceptance 3: the generating footer keeps an unchanged pane busy to the timeout.
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn builtin_agy_generating_footer_suppresses_idle_detection() {
+    let _serial = serial_guard();
+    let parsed = wait_idle_on_static_agy_screen(
+        "busy",
+        "> count\n⡿ Generating...\n────\n>\n────\nesc to cancel          auto · Gemini Neon · high",
+        &["--idle-seconds", "1", "--timeout", "4"],
+    );
+    assert_eq!(
+        parsed["completion_source"].as_str(),
+        Some("timeout"),
+        "payload: {parsed}"
+    );
+}
+
+/// Acceptance 4: the same words at the start of a conversation line do not hide the
+/// ready footer.
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn builtin_agy_ready_footer_wins_over_a_conversation_line_with_the_busy_words() {
+    let _serial = serial_guard();
+    let parsed = wait_idle_on_static_agy_screen(
+        "words",
+        "> which key stops a turn?\nesc to cancel\nesc to cancel stops it.\n────\n>\n────\n\
+         ? for shortcuts          auto · Gemini Neon · high",
+        &["--timeout", "10"],
+    );
+    assert_eq!(
+        parsed["reason"].as_str(),
+        Some("ready_matched"),
+        "payload: {parsed}"
+    );
+}
+
+/// Acceptance 5: an approval prompt's footer is not the generating footer, so Idle
+/// detection ends the wait.
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn builtin_agy_approval_prompt_settles_by_idle_detection() {
+    let _serial = serial_guard();
+    let parsed = wait_idle_on_static_agy_screen(
+        "approval",
+        "Allow this command?\n> 1. Yes\n  2. No\n────\n\
+         esc to cancel          ⚑ 1 needs you · plan · Gemini Neon · high",
+        &["--idle-seconds", "1", "--timeout", "10"],
+    );
+    assert_eq!(
+        parsed["completion_source"].as_str(),
+        Some("screen_idle"),
+        "payload: {parsed}"
+    );
+}
+
+/// `interrupt` sends `agy` its declared key, `Escape`, and no `C-c`.
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn builtin_agy_interrupt_sends_escape() {
+    let _serial = serial_guard();
+    let server = IsolatedTmuxServer::start_inside();
+    let config = AgentsConfig::new();
+    let report = config.xdg().join("agy-interrupt-report.bin");
+    config.write_agents_toml(&format!(
+        "[agy]\nbinary = \"{FAKE_TUI_BIN}\"\n\n[agy.surfaces.default]\nargs = [\"--report\", \"{}\"]\n",
+        report.display()
+    ));
+    let name = format!("agy-interrupt-{}", std::process::id());
+    spawn_interrupt_pane(&server, &config, "agy", None, &name, &[]);
+
+    let out = server.cli_env(
+        &["interrupt", "--target", &name, "--format", "json"],
+        config.xdg(),
+    );
+    let parsed = parse_json(&out, "interrupt agy");
+    assert_eq!(parsed["key"].as_str(), Some("Escape"), "payload: {parsed}");
+    send_sentinel_and_wait(&server, &name, &report);
+    assert_eq!(keys_before_last_sentinel(&report), vec![0x1b]);
+}
+
+/// Acceptance 6: `agy`'s floor is 16x9. One column or one row less is below it.
+#[test]
+fn builtin_agy_floor_is_sixteen_columns_by_nine_rows() {
+    let _serial = serial_guard();
+    let server = IsolatedTmuxServer::start_inside();
+    let xdg = FloorXdg::new();
+    let pane = new_window_pane(&server);
+    register_agent_directly(&server, &pane, "agy");
+
+    for (cols, rows, below) in [(16, 9, false), (15, 9, true), (16, 8, true)] {
+        server
+            .tmux(&[
+                "resize-window",
+                "-t",
+                &pane,
+                "-x",
+                &cols.to_string(),
+                "-y",
+                &rows.to_string(),
+            ])
+            .assert_success("resize the agy window");
+        let (_, live_cols, live_rows) = tmux_landing(&server, &pane);
+        assert_eq!((live_cols, live_rows), (cols, rows), "the pane's live size");
+        assert_status_verdict(&server, &xdg, &pane, below);
+    }
 }

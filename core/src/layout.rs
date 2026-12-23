@@ -1539,7 +1539,7 @@ min_rows = 10
         );
         assert_eq!(
             pane_floor(&registry, Some("agy"), Some("default")),
-            Some(DEFAULT_FLOOR)
+            Some(floor(16, 9))
         );
     }
 

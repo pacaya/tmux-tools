@@ -2,7 +2,7 @@
 id: ISSUE-261222-0718-01
 kind: issue
 category: enhancement
-status: in-review
+status: done
 claimed_by: implement-issue@agentmac
 claimed_at: 2026-12-23T05:09:50Z
 brief_contract: agent-brief.v3
@@ -98,3 +98,20 @@ Review: `issue-261222-0718-01-code-review-20261223-054422.md` — Outcome: ACCEP
 
 Scope proposal, not fixed:
 - CODEX-1 — CHANGE: make `tt-vendor-smoke` press the declared interrupt key repeatedly at idle, so that a surface whose key quits on the second press (as `C-c` does on `agy`) cannot declare `quit_when_idle = false`. OWNER: maintainer.
+
+## Resolution
+
+- Commit: `feat: the built-in agy surface declares resume, a busy pattern, a measured floor and a Validated version (ISSUE-261222-0718-01)`
+- ROUTE: claude — deepseek-suspended (code-primary registry and smoke change with supporting docs); TDD: red-green at the CLI seam.
+- Review: Claude and Codex reviewers; one correction batch, all findings verified fixed. Outcome ACCEPTED. One scope proposal for the maintainer (CODEX-1, `## Code Review`).
+- Mutation check: every added or changed test fails without the value it protects and passes with it.
+- Suite: `cargo test --workspace --features test-fixtures` run in parallel parts, plus the `tt-vendor-smoke` unit tests — PASS, 656 passed, 0 failed.
+- Live checks on agy 1.6.3 (agy updated itself from 1.6.2 during the first runs; all measurements were repeated):
+  - `tt-vendor-smoke agy.default`: RESULT: PASS; it fails for a wrong ready pattern, busy pattern, paste capability, or idle quit hazard.
+  - `interrupt` while generating: `key: "Escape"`, the turn stops, agy keeps running, then `ready_matched`.
+  - `ready_regex` matches at 15 columns, fails at 14, and matches at 8 rows; `below_floor` is false at 16×9 and true at 15×9 and 16×8.
+  - `spawn-agent agy --resume <uuid>` opens the existing conversation; an unknown UUID gives a warning and a new conversation.
+  - Not measured on 1.6.3: the approval prompt footer. Triage captured it on 1.6.2: `⚑` stays visible at each width from 100 to 10 columns.
+- Release: 0.13.0, installed with `cargo install --path .`; no tag and no push.
+- Environment context: /tmp/env-context-0718-01.md sha256=37021a154a63faeba9377bd0e173cdb4006b9385c8f594b29d0b533eaba5c1d2; no ENVIRONMENT_CONFLICT
+- Date: 2026-12-23
