@@ -6,7 +6,7 @@ use tmux_tools_core::{
     format::Format,
     host,
     layout::{self, Destination, Landing, Registration, Split, WindowReport},
-    names,
+    names, target,
 };
 
 use crate::{
@@ -109,7 +109,7 @@ pub fn run(args: &LaunchArgs) -> Result<()> {
     if let Some(name) = &args.name {
         names::validate_name(name)?;
     }
-    require_placement_options(args.split, args.size.is_some())?;
+    require_placement_options(&args.common, args.split, args.size.is_some())?;
     let cmd_for_tmux = keep_alive(&args.cmd, args.bare);
     // tmux starts the pane in the caller's directory; on Orca the pane command `cd`s
     // there. The free-form `--cmd` runs through `eval` after the `cd`, so a top-level
@@ -145,9 +145,15 @@ pub fn run(args: &LaunchArgs) -> Result<()> {
     render_output(args, &landing, &launched_at)
 }
 
-/// The optional placement options of the spawning verbs: `--split tile` needs `tile`
-/// and `--size` needs `size`. On a host without one, exit 3 before any other step.
-pub(crate) fn require_placement_options(split: Option<Split>, size: bool) -> Result<()> {
+/// The optional placement options of the spawning verbs: `--split tile` needs `tile`,
+/// `--size` needs `size`, and `--session` and `--window` need a host with sessions and
+/// windows. On a host without one, exit 3 before any other step, so a refused option
+/// never reads or reconciles the Pane registry.
+pub(crate) fn require_placement_options(
+    common: &CommonArgs,
+    split: Option<Split>,
+    size: bool,
+) -> Result<()> {
     let capabilities = host::current().capabilities();
     if split == Some(Split::Tile) {
         host::require(capabilities.tile, "--split tile")?;
@@ -155,7 +161,7 @@ pub(crate) fn require_placement_options(split: Option<Split>, size: bool) -> Res
     if size {
         host::require(capabilities.size, "--size")?;
     }
-    Ok(())
+    target::require_no_scope(common.session.as_deref(), common.window.as_deref())
 }
 
 /// The placement destination the spawning verbs' shared flags ask for.

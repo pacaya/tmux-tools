@@ -3,7 +3,7 @@ members = [".", "core"]
 
 [package]
 name = "tmux-tools"
-version = "0.12.1"
+version = "0.13.0"
 edition = "2021"
 
 [features]
@@ -14,7 +14,7 @@ edition = "2021"
 # It also compiles the core's test-only capability override.
 test-fixtures = ["tmux-tools-core/test-fixtures"]
 # Builds `tt-vendor-smoke`, the manually-run P8 smoke that drives the live
-# claude/codex/dsh binaries. It never runs under `cargo test`; run it with
+# claude/codex/agy/dsh binaries. It never runs under `cargo test`; run it with
 # `cargo run --features vendor-smoke --bin tt-vendor-smoke`.
 vendor-smoke = []
 

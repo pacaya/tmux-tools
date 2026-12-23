@@ -1,7 +1,7 @@
 //! P8: the manually-run, version-stamped smoke for the vendor surfaces.
 //!
 //! Behavior that depends on a third-party agent's rendering is validated here,
-//! never under `cargo test`. For each in-scope `claude`, `codex` and
+//! never under `cargo test`. For each in-scope `claude`, `codex`, `agy` and
 //! README-documented `dsh` surface this smoke:
 //!
 //! - compares the live `--version` with the surface's `validated_version` stamp by
@@ -18,7 +18,8 @@
 //!   idle); the busy
 //!   phase samples every frame of the generating turn and fails if `ready_regex`
 //!   matches at any point between the first and last busy frame (rather than only
-//!   matching at the turn's completion);
+//!   matching at the turn's completion), or if a surface that declares a `ready_regex`
+//!   does not classify as idle once the turn has settled;
 //! - checks a large (~5 KB) multi-line paste still arrives as one submission:
 //!   positive composer evidence (a full-size collapse placeholder, or the end
 //!   sentinel in the composer region of an inline-expanding surface) must be
@@ -31,7 +32,7 @@
 //!   declared syntax and must show that turn's reply again.
 //!
 //! It exits non-zero on any mismatch. The declarations are read from the shipped
-//! built-in registry (claude, codex) and from the `agents.toml` block the README
+//! built-in registry (claude, codex, agy) and from the `agents.toml` block the README
 //! documents for `dsh`, so the smoke validates exactly what ships. Run it with:
 //!
 //! ```sh
@@ -39,7 +40,8 @@
 //! ```
 //!
 //! Pass `<agent>.<surface>` arguments (e.g. `claude.rich`) to check only those
-//! surfaces.
+//! surfaces. The agents start in the current directory, so run the smoke in a folder
+//! they trust: a trust question on screen stops the check.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -77,12 +79,14 @@ enum PasteEvidence {
     InlineSentinel,
 }
 
-/// Every `claude`, `codex` and README-documented `dsh` surface this smoke validates.
+/// Every `claude`, `codex`, `agy` and README-documented `dsh` surface this smoke validates.
 /// `never_alternate` marks a rendering that must not be on the alternate screen: every
 /// flat surface (including `codex` `default`, which launches with `--no-alt-screen`),
 /// and `claude` `rich`, which runs in classic scroll mode
 /// (ADR-260919-0146-01#claude-rich-launch). `measure_resume` marks a surface whose
-/// declared resume syntax is measured live. `boot_evidence` is the surface's native startup
+/// declared resume syntax is measured live. `draft_hides_ready` marks a surface whose
+/// footer drops the ready marker while the composer holds unsent text, so after the paste
+/// check the pane is `Unknown`, not `Idle`. `boot_evidence` is the surface's native startup
 /// chrome: the smoke waits for it and then for a content-stable window, so idleness is
 /// never inferred from the declared `ready_regex`. `paste_evidence` is how that surface
 /// renders a collapsed or inline large paste. `note` is printed when the surface
@@ -92,6 +96,7 @@ struct InScope {
     surface: &'static str,
     never_alternate: bool,
     measure_resume: bool,
+    draft_hides_ready: bool,
     boot_evidence: &'static str,
     paste_evidence: PasteEvidence,
     note: Option<&'static str>,
@@ -103,6 +108,7 @@ const IN_SCOPE: &[InScope] = &[
         surface: "rich",
         never_alternate: true,
         measure_resume: true,
+        draft_hides_ready: false,
         boot_evidence: r"Claude Code v",
         paste_evidence: PasteEvidence::Lines,
         note: None,
@@ -112,6 +118,7 @@ const IN_SCOPE: &[InScope] = &[
         surface: "flat",
         never_alternate: true,
         measure_resume: false,
+        draft_hides_ready: false,
         boot_evidence: r"Claude Code v",
         paste_evidence: PasteEvidence::Lines,
         note: Some(
@@ -123,8 +130,19 @@ const IN_SCOPE: &[InScope] = &[
         surface: "default",
         never_alternate: true,
         measure_resume: false,
+        draft_hides_ready: false,
         boot_evidence: r"OpenAI Codex",
         paste_evidence: PasteEvidence::Chars,
+        note: None,
+    },
+    InScope {
+        agent: "agy",
+        surface: "default",
+        never_alternate: true,
+        measure_resume: false,
+        draft_hides_ready: true,
+        boot_evidence: r"Antigravity CLI",
+        paste_evidence: PasteEvidence::Lines,
         note: None,
     },
     InScope {
@@ -132,6 +150,7 @@ const IN_SCOPE: &[InScope] = &[
         surface: "rich",
         never_alternate: false,
         measure_resume: false,
+        draft_hides_ready: false,
         boot_evidence: r"DeepSeek Harness",
         paste_evidence: PasteEvidence::Lines,
         note: Some("dsh --profile tui declares no readiness patterns"),
@@ -141,6 +160,7 @@ const IN_SCOPE: &[InScope] = &[
         surface: "flat",
         never_alternate: true,
         measure_resume: false,
+        draft_hides_ready: false,
         boot_evidence: r"dshline",
         paste_evidence: PasteEvidence::InlineSentinel,
         note: None,
@@ -635,8 +655,9 @@ fn wait_for_stable_idle(server: &Server, session: &str, boot: &Regex) -> Result<
 
 /// Submit a generating prompt and sample every frame until the turn returns to a
 /// stable idle. Fails if `busy_regex` never matches, if `ready_regex` matches any
-/// frame where `busy_regex` also matches (a premature-ready frame), or if the turn
-/// never settles.
+/// frame where `busy_regex` also matches (a premature-ready frame), if the turn
+/// never settles, or if a surface that declares a `ready_regex` settles on a capture
+/// that does not classify as `Idle`.
 fn check_busy(
     server: &Server,
     session: &str,
@@ -697,23 +718,9 @@ fn check_busy(
         sleep(POLL);
     }
 
-    let busy_seen = frames.iter().any(|(busy, _)| *busy);
-    let premature_ready = ready_matched_during_generation(&frames);
+    let settled = if completed { last.as_deref() } else { None };
 
-    let problem = if !busy_seen {
-        Some("declared busy_regex never matched a generating frame within 90s".to_owned())
-    } else if !completed {
-        Some("the generating turn never returned to a byte-stable, non-busy state".to_owned())
-    } else if premature_ready {
-        Some(
-            "ready_regex matched between the first and last busy frame — that frame would complete wait-idle mid-turn"
-                .to_owned(),
-        )
-    } else {
-        None
-    };
-
-    match problem {
+    match turn_problem(&frames, settled, patterns) {
         Some(detail) => failures.push(format!("{}.{}: {detail}", scope.agent, scope.surface)),
         None if patterns.ready_regex.is_none() => pass(
             "busy_regex matched generating frames and not the settled frame after the turn",
@@ -724,6 +731,38 @@ fn check_busy(
     }
 
     Ok(())
+}
+
+/// What is wrong with a sampled turn, or `None` when it passes. `settled` is the
+/// byte-stable, non-busy capture that ended the turn, or `None` when the turn never
+/// ended. The turn end is found without `ready_regex`, so a surface that declares one
+/// must also classify that capture as `Idle`; a busy-only surface has no such state.
+fn turn_problem(
+    frames: &[(bool, bool)],
+    settled: Option<&str>,
+    patterns: &SurfacePatterns,
+) -> Option<String> {
+    if !frames.iter().any(|(busy, _)| *busy) {
+        return Some("declared busy_regex never matched a generating frame within 90s".to_owned());
+    }
+    let Some(settled) = settled else {
+        return Some(
+            "the generating turn never returned to a byte-stable, non-busy state".to_owned(),
+        );
+    };
+    if ready_matched_during_generation(frames) {
+        return Some(
+            "ready_regex matched between the first and last busy frame — that frame would complete wait-idle mid-turn"
+                .to_owned(),
+        );
+    }
+    let state = classify(settled, patterns);
+    if patterns.ready_regex.is_some() && state != PaneState::Idle {
+        return Some(format!(
+            "declared patterns classify the settled capture after the turn as {state:?}, expected Idle — ready_regex did not match when the turn ended"
+        ));
+    }
+    None
 }
 
 /// Whether `ready_regex` matched during the generating window — from the first busy
@@ -927,8 +966,9 @@ fn check_large_paste(
     }
     if let Some(patterns) = patterns {
         let state = classify(&final_capture, patterns);
-        // A busy-only surface classifies an idle pane as `Unknown`; it must not be busy.
-        if patterns.ready_regex.is_none() {
+        // A busy-only surface, or one whose ready marker an unsent draft hides, classifies
+        // this pane as `Unknown`; it must not be busy.
+        if patterns.ready_regex.is_none() || scope.draft_hides_ready {
             if state == PaneState::Busy {
                 check_failures.push("the pane classifies as busy after the paste".to_owned());
             }
@@ -1158,6 +1198,38 @@ mod tests {
 
         // No busy frame at all is handled by the separate busy-seen failure.
         assert!(!ready_matched_during_generation(&[(false, true)]));
+    }
+
+    #[test]
+    fn a_turn_must_settle_idle_when_the_surface_declares_a_ready_regex() {
+        let patterns = |ready: Option<&str>| SurfacePatterns {
+            ready_regex: ready.map(|pattern| Regex::new(pattern).unwrap()),
+            ready_scan_lines: 1,
+            busy_regex: Some(Regex::new("^WORKING").unwrap()),
+        };
+        let both = patterns(Some("^READY"));
+        let turn_then_ready = [(true, false), (false, true)];
+        let turn_then_neither = [(true, false), (false, false)];
+
+        assert_eq!(
+            turn_problem(&turn_then_ready, Some("40\nREADY\n"), &both),
+            None
+        );
+        // The turn ended on a footer that ready_regex does not match.
+        let problem = turn_problem(&turn_then_neither, Some("40\nother footer\n"), &both)
+            .expect("a settled capture that is not Idle must fail");
+        assert!(problem.contains("settled capture"), "{problem}");
+        assert!(problem.contains("Unknown"), "{problem}");
+
+        // A busy-only surface has no Idle state to require.
+        assert_eq!(
+            turn_problem(
+                &turn_then_neither,
+                Some("40\nother footer\n"),
+                &patterns(None)
+            ),
+            None
+        );
     }
 
     #[test]

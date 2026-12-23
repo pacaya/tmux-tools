@@ -74,7 +74,7 @@ pub fn run(args: &SpawnAgentArgs) -> Result<()> {
     if let Some(name) = &args.name {
         names::validate_name(name)?;
     }
-    require_placement_options(args.split, args.size.is_some())?;
+    require_placement_options(&args.common, args.split, args.size.is_some())?;
     let (registry, warnings) = Registry::load()?;
     for warning in &warnings {
         eprintln!("warning: agent {}: {}", warning.agent, warning.detail);

@@ -3152,6 +3152,101 @@ fn teammate_transition_check_fails_when_the_leader_row_takes_it() {
     assert!(judge_teammate_transition(&before, &on_leader, lead, tm).is_err());
 }
 
+/// P9.1, P5.3: `launch` and `spawn-agent` refuse `--session` and `--window` before they
+/// read the registry, so a dead Pane record and a stale runtime directory stay.
+#[test]
+fn a_refused_scope_option_on_orca_leaves_the_registry_unchanged() {
+    let fake = FakeCli::start("scope-registry");
+    let run = fake.run();
+    let dead = write_record(&run, &run.n("c-dead"), Some("term_gone"), "/");
+    let stale = run
+        .state_dir()
+        .join("tmux-tools/orca/not-the-current-runtime");
+    std::fs::create_dir_all(&stale).unwrap();
+    for verb in [
+        vec!["launch", "--cmd", "true"],
+        vec!["spawn-agent", "ttfake"],
+    ] {
+        for (flag, message) in [
+            ("--session", "unsupported: --session on orca"),
+            ("--window", "unsupported: --window on orca"),
+        ] {
+            let mut args = verb.clone();
+            args.extend([flag, "x"]);
+            let out = run.cli_creating(&args, Call::default());
+            assert_eq!(out.status, 3, "{args:?}: {out:?}");
+            assert_eq!(out.stderr.trim(), message, "{args:?}");
+            assert!(dead.exists(), "{args:?} deleted the dead record");
+            assert!(stale.exists(), "{args:?} deleted the stale directory");
+        }
+    }
+    assert!(fake.open().is_empty(), "{:?}", fake.open());
+}
+
+/// `capture --lines n` on Orca trims the trailing blank lines of its tail read, in raw
+/// and in JSON.
+#[test]
+fn capture_lines_on_orca_trims_trailing_blank_lines() {
+    let fake = FakeCli::start("capture-blank");
+    let run = fake.run();
+    let name = run.n("c-blank");
+    run.launch(&name, "sleep 30");
+    let capture = |format: &str| {
+        let out = run.cli(
+            &[
+                "capture", "--target", &name, "--lines", "3", "--format", format,
+            ],
+            Call {
+                env: vec![("FAKE_ORCA_TAIL", r#"["c", "", ""]"#.to_owned())],
+                ..Call::default()
+            },
+        );
+        out.assert_success(&format!("capture --format {format}"));
+        out.stdout
+    };
+    assert_eq!(capture("raw"), "c\n");
+    let json: Value = serde_json::from_str(&capture("json")).unwrap();
+    assert_eq!(json["output"], "c", "{json}");
+    assert_eq!(json["lines"], 1, "{json}");
+    run.close_created();
+}
+
+/// `capture --lines 0` on Orca gives the visible screen, as `capture` with no `--lines`
+/// does.
+#[test]
+fn capture_lines_zero_on_orca_is_the_visible_screen() {
+    let fake = FakeCli::start("capture-zero");
+    let run = fake.run();
+    let name = run.n("c-zero");
+    run.launch(&name, "sleep 30");
+    let capture = |lines: &[&str]| -> Value {
+        let args = [
+            &["capture", "--target", &name, "--format", "json"][..],
+            lines,
+        ]
+        .concat();
+        let out = run.cli(
+            &args,
+            Call {
+                env: vec![("FAKE_ORCA_SCROLLBACK", "7".to_owned())],
+                ..Call::default()
+            },
+        );
+        out.assert_success(&format!("{args:?}"));
+        serde_json::from_str(&out.stdout).unwrap()
+    };
+    let visible = capture(&[]);
+    let zero = capture(&["--lines", "0"]);
+    assert_eq!(
+        zero["output"], "line3\nline4\nline5\nline6\nline7",
+        "{zero}"
+    );
+    assert_eq!(zero["lines"], 5, "{zero}");
+    assert_eq!(zero["output"], visible["output"], "{visible}");
+    assert_eq!(zero["lines"], visible["lines"], "{visible}");
+    run.close_created();
+}
+
 /// ISSUE-261118-0307-01: the Herdr key-hint refusal is Herdr's own; on Orca
 /// `send --literal $'\e'` exits 0 and the runtime receives the byte 0x1B.
 #[test]

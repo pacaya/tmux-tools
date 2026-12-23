@@ -1,5 +1,5 @@
 {
-  "approval_id": "ISSUE-261222-0718-01",
+  "approval_id": "accepted-20261223T054422Z",
   "impact_disposition": {
     "checked_revisions": [
       {
@@ -36,8 +36,8 @@
     "status": "accepted"
   },
   "issue": {
-    "revision": "11185e49efd5d3045911cc5ce112b2a1e4423f62",
-    "sha256": "083f337596048113586b48034e125f9ddba74951443c22e1ee43463cbf10175c",
+    "revision": "1905f7ea7f210b1aa2d5db657cfb3f2d67cfde14",
+    "sha256": "5dd388344311b2478fdc9022698d1ee5ce88363b205436bfe193441b8d602f91",
     "target": "tmux-tools:ISSUE-261222-0718-01"
   },
   "resolution_mode": "canonical",

@@ -701,6 +701,39 @@ fn launch_keeps_the_shell_unless_bare() {
 
 // --- P5: send and keys -----------------------------------------------------------------------
 
+/// `capture --lines n` on Herdr trims the trailing blank lines of its tail read, in raw
+/// and in JSON.
+#[test]
+fn capture_lines_on_herdr_trims_trailing_blank_lines() {
+    let fake = FakeHc::with_caller("herdr-capture-blank", json!({}));
+    let pane = fake.add_terminal(json!({"lines": ["a", "b", "c", "", ""], "visible": 24}));
+    let args = ["capture", "--target", &pane, "--lines", "3", "--format"];
+    let raw = fake.cli(&[&args[..], &["raw"]].concat());
+    raw.assert_success("capture raw");
+    assert_eq!(raw.stdout, "c\n", "{raw:?}");
+    let json = json_payload(&fake.cli(&[&args[..], &["json"]].concat()), "capture json");
+    assert_eq!(json["output"], "c", "{json}");
+    assert_eq!(json["lines"], 1, "{json}");
+}
+
+/// P5.1: `capture --lines 0` on Herdr gives the visible screen, as `capture` with no
+/// `--lines` does.
+#[test]
+fn capture_lines_zero_on_herdr_is_the_visible_screen() {
+    let fake = FakeHc::with_caller("herdr-capture-zero", json!({}));
+    let pane = fake.add_terminal(json!({"lines": ["old", "top", "marker"], "visible": 2}));
+    let args = ["capture", "--target", &pane, "--format", "json"];
+    let visible = json_payload(&fake.cli(&args), "capture");
+    let zero = json_payload(
+        &fake.cli(&[&args[..], &["--lines", "0"]].concat()),
+        "capture --lines 0",
+    );
+    assert_eq!(zero["output"], "top\nmarker", "{zero}");
+    assert_eq!(zero["lines"], 2, "{zero}");
+    assert_eq!(zero["output"], visible["output"], "{visible}");
+    assert_eq!(zero["lines"], visible["lines"], "{visible}");
+}
+
 /// Acceptance (P5.2): a character outside the typeable set exits 1 with
 /// `cannot type on herdr: U+<XXXX>` and sends no keys; key names and literal text are
 /// `hc keys` names, and `--enter` adds `enter`.

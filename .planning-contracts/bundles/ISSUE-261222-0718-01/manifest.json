@@ -1,19 +1,19 @@
 {
-  "approval_id": "ISSUE-261222-0718-01",
+  "approval_id": "accepted-20261223T054422Z",
   "approval_object": "approval.json",
-  "approval_sha256": "4512ae864b7e2ede8f33c5f838d29310ceb09bc0d2c5283eb8d99a4fe5e5ebfe",
+  "approval_sha256": "dbc823bbad075ba9fe3a7a4c6b64c5fe6d51ac30ab7b8caab3899c29ec5269bb",
   "entries": [
     {
-      "approved_revision": "11185e49efd5d3045911cc5ce112b2a1e4423f62",
-      "bytes": 6176,
-      "object": "objects/083f337596048113586b48034e125f9ddba74951443c22e1ee43463cbf10175c.md",
+      "approved_revision": "1905f7ea7f210b1aa2d5db657cfb3f2d67cfde14",
+      "bytes": 8795,
+      "object": "objects/5dd388344311b2478fdc9022698d1ee5ce88363b205436bfe193441b8d602f91.md",
       "origin": {
         "path": "docs/issues/ISSUE-261222-0718-01-agy-profile-measured-on-1-6-1.md",
         "repository": "tmux-tools",
-        "revision": "c55c91ff5948dd6b16c9628f3f4e79b613be37d1"
+        "revision": "c29ed5c649e7b37b312ac45baafad034a336c4d8"
       },
       "role": "issue",
-      "sha256": "083f337596048113586b48034e125f9ddba74951443c22e1ee43463cbf10175c",
+      "sha256": "5dd388344311b2478fdc9022698d1ee5ce88363b205436bfe193441b8d602f91",
       "target": "tmux-tools:ISSUE-261222-0718-01"
     },
     {
@@ -23,7 +23,7 @@
       "origin": {
         "path": "docs/prd/PRD-260801-0656-01-auto-tile-layout.md",
         "repository": "tmux-tools",
-        "revision": "c55c91ff5948dd6b16c9628f3f4e79b613be37d1"
+        "revision": "c29ed5c649e7b37b312ac45baafad034a336c4d8"
       },
       "role": "source",
       "sha256": "ce483246abd56abd73950940065fb83c2412154bfde9d7388eac1655f3d45fb8",
@@ -36,7 +36,7 @@
       "origin": {
         "path": "docs/prd/PRD-260918-0323-01-agent-surfaces-and-pane-io.md",
         "repository": "tmux-tools",
-        "revision": "c55c91ff5948dd6b16c9628f3f4e79b613be37d1"
+        "revision": "c29ed5c649e7b37b312ac45baafad034a336c4d8"
       },
       "role": "source",
       "sha256": "89e022e32cffd813184bc0c6e201a2e28a09fa2312ddf3c7d27c2898edd794d0",
@@ -49,7 +49,7 @@
       "origin": {
         "path": "docs/prd/PRD-260918-0323-01-agent-surfaces-and-pane-io.md",
         "repository": "tmux-tools",
-        "revision": "c55c91ff5948dd6b16c9628f3f4e79b613be37d1"
+        "revision": "c29ed5c649e7b37b312ac45baafad034a336c4d8"
       },
       "role": "source",
       "sha256": "5a416456cdbf417d93cf1cf17af464fbffe97c0511e3dcac6f472eb9ac9d0435",
@@ -62,7 +62,7 @@
       "origin": {
         "path": "docs/prd/PRD-260918-0323-01-agent-surfaces-and-pane-io.md",
         "repository": "tmux-tools",
-        "revision": "c55c91ff5948dd6b16c9628f3f4e79b613be37d1"
+        "revision": "c29ed5c649e7b37b312ac45baafad034a336c4d8"
       },
       "role": "source",
       "sha256": "93a3ad0c6dbb6f2d5d789705ce3553cc2e325ea347ea6a1a55d50b4a9766297c",
@@ -75,7 +75,7 @@
       "origin": {
         "path": "docs/prd/PRD-260918-0323-01-agent-surfaces-and-pane-io.md",
         "repository": "tmux-tools",
-        "revision": "c55c91ff5948dd6b16c9628f3f4e79b613be37d1"
+        "revision": "c29ed5c649e7b37b312ac45baafad034a336c4d8"
       },
       "role": "source",
       "sha256": "e90bf434162cb4c6fec5dadce8855712f30be73c4c16fe34c0ee1dd90ad102e9",
@@ -88,7 +88,7 @@
       "origin": {
         "path": "docs/prd/PRD-260918-0323-01-agent-surfaces-and-pane-io.md",
         "repository": "tmux-tools",
-        "revision": "c55c91ff5948dd6b16c9628f3f4e79b613be37d1"
+        "revision": "c29ed5c649e7b37b312ac45baafad034a336c4d8"
       },
       "role": "source",
       "sha256": "e073a2a24ce3b5d9f9a1da38858e4f693c2f3ed2ce9a45c7698f024c39ca8bb2",

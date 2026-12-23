@@ -208,7 +208,9 @@ pub fn write(record: &PaneRecord) -> Result<()> {
         fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
     }
     let path = record_path(&dir, &record.name);
-    let temp = dir.join(format!(".{}.{}.tmp", record.name, std::process::id()));
+    // Without the pane name, so every name whose `<name>.json` fits the file system's
+    // name limit can be written. One process writes one record at a time.
+    let temp = dir.join(format!(".write-{}.tmp", std::process::id()));
     fs::write(&temp, serde_json::to_vec(record)?)
         .with_context(|| format!("write {}", temp.display()))?;
     fs::rename(&temp, &path).with_context(|| format!("rename {}", path.display()))

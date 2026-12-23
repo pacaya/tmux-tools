@@ -43,12 +43,17 @@ pub fn strip_ansi(input: &str) -> String {
     strip_ansi_escapes::strip_str(input)
 }
 
-fn render_concise(raw: &str) -> String {
-    let stripped = strip_ansi(raw);
-    let mut lines: Vec<String> = stripped
+/// Every line of `raw` without ANSI sequences and whitespace at its end; blank and
+/// repeated lines stay.
+pub fn clean_lines(raw: &str) -> Vec<String> {
+    strip_ansi(raw)
         .lines()
         .map(|line| line.trim_end().to_owned())
-        .collect();
+        .collect()
+}
+
+fn render_concise(raw: &str) -> String {
+    let mut lines = clean_lines(raw);
 
     while lines.last().is_some_and(|line| line.is_empty()) {
         lines.pop();
