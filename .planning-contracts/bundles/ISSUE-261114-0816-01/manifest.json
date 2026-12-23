@@ -1,19 +1,19 @@
 {
-  "approval_id": "claim-20261223T045016Z",
+  "approval_id": "review-20261223T045301Z",
   "approval_object": "approval.json",
-  "approval_sha256": "55e0c3e9db6371a4ddb861f016571cfdc65c91b5a7c59253bf1d9740f06d5799",
+  "approval_sha256": "8f9d4309722db36196cfdf9b3f236da136712a50726f4634a97c85ce8ccd043f",
   "entries": [
     {
-      "approved_revision": "a3879334b3736e9f3f16935e3e103121294c868c",
-      "bytes": 3795,
-      "object": "objects/b75f956b4c211d943a2abdfcf51ff737b1301b0ebeb7496717403dcb6a729821.md",
+      "approved_revision": "f1e5f7f487a6430af7afb510d415e00b44ca24b0",
+      "bytes": 3793,
+      "object": "objects/1f12f3821e481282075ae3feebb6b020227c2451c6ea94bcb49e3ec48596289d.md",
       "origin": {
         "path": "docs/issues/ISSUE-261114-0816-01-capture-lines-zero-visible-screen.md",
         "repository": "tmux-tools",
-        "revision": "60fa7081ed5e62c4af5b8c8e32824d70e8131968"
+        "revision": "92af2c823b001801d21b74789ba9a13e682c9134"
       },
       "role": "issue",
-      "sha256": "b75f956b4c211d943a2abdfcf51ff737b1301b0ebeb7496717403dcb6a729821",
+      "sha256": "1f12f3821e481282075ae3feebb6b020227c2451c6ea94bcb49e3ec48596289d",
       "target": "tmux-tools:ISSUE-261114-0816-01"
     },
     {
@@ -23,7 +23,7 @@
       "origin": {
         "path": "docs/prd/PRD-261109-2223-01-herdr-backend.md",
         "repository": "tmux-tools",
-        "revision": "60fa7081ed5e62c4af5b8c8e32824d70e8131968"
+        "revision": "92af2c823b001801d21b74789ba9a13e682c9134"
       },
       "role": "source",
       "sha256": "250ba4cc552405f78a1c4de7091c19dacf45dfdcc6db2057a3ffa1e151669b05",
