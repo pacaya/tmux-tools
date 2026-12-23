@@ -2,7 +2,9 @@
 id: ISSUE-261114-0816-01
 kind: issue
 category: bug
-status: ready-for-agent
+status: in-progress
+claimed_by: implement-issue@agentmac
+claimed_at: 2026-12-23T04:50:16Z
 brief_contract: agent-brief.v3
 context: tmux-tools
 summary: capture --lines 0 gives the visible screen on every host, instead of an empty result on tmux, Herdr, and Orca
@@ -41,5 +43,18 @@ contract:
 **Verification and release:** `cargo test --workspace --features test-fixtures` passes. No separate release; the change ships with the next tmux-tools release.
 
 **Out of scope:** the Rex `--lines 0` result and the README Rex section; `--lines N` for N > 0 (Rex: ISSUE-261222-0749-01); `--all`; the no-scrollback notice.
+
+## Context Pack — canonical at claim (2026-12-23T04:50:16Z)
+
+**Contract approval:** `claim-20261223T045016Z` · canonical · revision check complete
+
+**Issue binding:** `tmux-tools:ISSUE-261114-0816-01` · revision `cd67cca745a7782dfb3c832d65671d2c8654810f` · sha256 `e4610b23ef65191ac7b99b1685e9cd44cbcd5a6d7f0d81c4f291b3d98f5c43c0`
+
+**Required source objects:**
+- `tmux-tools:PRD-261109-2223-01#p5-io` · revision `3c70a00a796c159c9995cd3850965009cb1a71da` · sha256 `250ba4cc552405f78a1c4de7091c19dacf45dfdcc6db2057a3ffa1e151669b05` · `objects/250ba4cc552405f78a1c4de7091c19dacf45dfdcc6db2057a3ffa1e151669b05.md`
+
+**Bundle manifest:** `.planning-contracts/bundles/ISSUE-261114-0816-01/manifest.json`
+
+**Test seam:** stdout and exit code of `capture` at the CLI, in the tmux integration test and in the tests that use the fake Herdr and fake Orca CLIs
 
 ## Triage Notes
