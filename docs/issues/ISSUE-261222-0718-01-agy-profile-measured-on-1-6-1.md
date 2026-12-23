@@ -2,7 +2,7 @@
 id: ISSUE-261222-0718-01
 kind: issue
 category: enhancement
-status: in-progress
+status: in-review
 claimed_by: implement-issue@agentmac
 claimed_at: 2026-12-23T05:09:50Z
 brief_contract: agent-brief.v3
