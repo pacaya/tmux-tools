@@ -57,4 +57,8 @@ contract:
 
 **Test seam:** stdout and exit code of `capture` at the CLI, in the tmux integration test and in the tests that use the fake Herdr and fake Orca CLIs
 
+## Code Review
+
+Outcome: ACCEPTED — no findings
+
 ## Triage Notes
