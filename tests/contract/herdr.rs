@@ -701,6 +701,21 @@ fn launch_keeps_the_shell_unless_bare() {
 
 // --- P5: send and keys -----------------------------------------------------------------------
 
+/// `capture --lines n` on Herdr trims the trailing blank lines of its tail read, in raw
+/// and in JSON.
+#[test]
+fn capture_lines_on_herdr_trims_trailing_blank_lines() {
+    let fake = FakeHc::with_caller("herdr-capture-blank", json!({}));
+    let pane = fake.add_terminal(json!({"lines": ["a", "b", "c", "", ""], "visible": 24}));
+    let args = ["capture", "--target", &pane, "--lines", "3", "--format"];
+    let raw = fake.cli(&[&args[..], &["raw"]].concat());
+    raw.assert_success("capture raw");
+    assert_eq!(raw.stdout, "c\n", "{raw:?}");
+    let json = json_payload(&fake.cli(&[&args[..], &["json"]].concat()), "capture json");
+    assert_eq!(json["output"], "c", "{json}");
+    assert_eq!(json["lines"], 1, "{json}");
+}
+
 /// Acceptance (P5.2): a character outside the typeable set exits 1 with
 /// `cannot type on herdr: U+<XXXX>` and sends no keys; key names and literal text are
 /// `hc keys` names, and `--enter` adds `enter`.

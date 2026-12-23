@@ -1090,8 +1090,9 @@ impl HostPort for HerdrHost {
         is_address(value)
     }
 
-    fn host_word(&self, pane: &str) -> Result<Option<String>> {
-        Ok(self.get(pane)?.status_word().map(str::to_owned))
+    fn host_state_and_word(&self, pane: &str) -> Result<(Option<HostState>, Option<String>)> {
+        let state = self.host_state(pane)?;
+        Ok((state, self.get(pane)?.status_word().map(str::to_owned)))
     }
 
     fn refuses_unguaranteed_multiline(&self) -> bool {

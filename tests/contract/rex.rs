@@ -638,6 +638,41 @@ fn optional_placement_exits_3_on_rex_without_a_create() {
     assert!(fake.creates().is_empty(), "{:?}", fake.log());
 }
 
+/// Acceptance (P3.5, PRD-261107-0825-01 P5.3): `launch` and `spawn-agent` refuse
+/// `--session` and `--window` before they read the registry, so a dead Pane record and a
+/// stale server directory stay.
+#[test]
+fn a_refused_scope_option_on_rex_leaves_the_registry_unchanged() {
+    let fake = FakeRex::start("rex-scope-registry");
+    let gone = "block:00000000-0000-4000-8000-00000000dead";
+    fake.write_record(INSTANCE, "unset", "dead", Some(gone));
+    fake.write_record("inst-old", "unix:///no-such.sock", "old", Some(gone));
+    for verb in [
+        vec!["launch", "--cmd", "true"],
+        vec!["spawn-agent", "codex"],
+    ] {
+        for (flag, message) in [
+            ("--session", "unsupported: --session on rex"),
+            ("--window", "unsupported: --window on rex"),
+        ] {
+            let mut args = verb.clone();
+            args.extend([flag, "x"]);
+            let out = fake.cli(&args);
+            assert_eq!(out.status, 3, "{args:?}: {out:?}");
+            assert_eq!(out.stderr.trim(), message, "{args:?}");
+            assert!(
+                fake.record(INSTANCE, "dead").is_some(),
+                "{args:?} deleted the dead record"
+            );
+            assert!(
+                fake.record("inst-old", "old").is_some(),
+                "{args:?} deleted the stale server directory"
+            );
+        }
+    }
+    assert!(fake.creates().is_empty(), "{:?}", fake.log());
+}
+
 // --- P5: capture, send, and keys ---------------------------------------------------------
 
 /// Acceptance (P1, P5.1): a block id with no registration is captured directly; a
@@ -745,6 +780,51 @@ fn literal_escape_is_sent_as_text_on_rex() {
     );
 }
 
+/// Acceptance (P5.1): raw and JSON `capture --lines n` give the last `n` lines of the
+/// Rex capture, blank lines included; `concise` still trims trailing blank lines.
+#[test]
+fn capture_lines_on_rex_keeps_trailing_blank_lines_in_raw_and_json() {
+    let fake = FakeRex::start("rex-capture-blank");
+    let pane = fake.add_block(INSTANCE, json!({"lines": ["a", "b", "c", "", ""]}));
+    let capture = |lines: &str, format: &str| {
+        let out = fake.cli(&[
+            "capture", "--target", &pane, "--lines", lines, "--format", format,
+        ]);
+        out.assert_success(&format!("capture --lines {lines} --format {format}"));
+        out.stdout
+    };
+    assert_eq!(capture("3", "raw"), "c\n\n\n");
+    assert_eq!(capture("2", "raw"), "\n\n");
+    assert_eq!(capture("3", "concise"), "c");
+
+    let json: Value = serde_json::from_str(&capture("3", "json")).unwrap();
+    let output = json["output"].as_str().unwrap();
+    assert_eq!(output.split('\n').collect::<Vec<_>>(), ["c", "", ""]);
+    assert_eq!(json["lines"], 3, "{json}");
+    let json: Value = serde_json::from_str(&capture("2", "json")).unwrap();
+    assert_eq!(json["lines"], 2, "{json}");
+}
+
+/// Acceptance (P5.1): JSON `capture --lines n` keeps repeated idle-prompt lines, and
+/// strips ANSI sequences and whitespace at line ends; `concise` still collapses them.
+#[test]
+fn capture_lines_on_rex_keeps_repeated_prompt_lines_in_json() {
+    let fake = FakeRex::start("rex-capture-prompts");
+    let pane = fake.add_block(
+        INSTANCE,
+        json!({"lines": ["a", "$ ", "\u{1b}[32m$\u{1b}[0m", "$"]}),
+    );
+    let args = ["capture", "--target", &pane, "--lines", "3"];
+    let json = json_payload(
+        &fake.cli(&[&args[..], &["--format", "json"]].concat()),
+        "capture",
+    );
+    assert_eq!(json["output"], "$\n$\n$", "{json}");
+    assert_eq!(json["lines"], 3, "{json}");
+    let concise = fake.cli(&args);
+    assert_eq!(concise.stdout, "$", "{concise:?}");
+}
+
 /// ISSUE-261118-0307-01 (decision Q324): a key that gives the NUL byte is refused on
 /// Rex with a message that names Rex, not Orca, and nothing is sent.
 #[test]
@@ -816,6 +896,24 @@ fn the_pane_record_lives_under_the_instance_id_and_a_taken_name_fails() {
     let out = fake.cli(&["launch", "--name", "rec", "--cmd", "sleep 30"]);
     assert_eq!(out.status, 1, "{out:?}");
     assert_eq!(fake.block_count(), blocks);
+}
+
+/// Acceptance (P3.4, P4.1): a pane name registers whenever `<name>.json` fits the file
+/// system's name limit: 250 characters and `.json` are 255 bytes.
+#[test]
+fn a_250_character_name_registers_and_is_listed() {
+    let fake = FakeRex::start("rex-name-250");
+    let name = long_name(250);
+    let out = fake.cli(&["launch", "--name", &name, "--cmd", "true"]);
+    out.assert_success("launch with a 250-character name");
+    let rows = json_payload(&fake.cli(&["list", "--format", "json"]), "list");
+    let listed: Vec<&str> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["name"].as_str())
+        .collect();
+    assert_eq!(listed, vec![name.as_str()], "{rows}");
 }
 
 /// P4.3, P7.3: a record whose block a complete listing lacks is `dead`: `list` shows it
@@ -1413,6 +1511,30 @@ fn prompt(fake: &FakeRex, timeout: &str, text: &str) -> Value {
         ]),
         "prompt",
     )
+}
+
+/// Acceptance (P6.2): `status --format json` takes `host_state` and `host_word` from one
+/// `program_status` answer, so a record that changes after the first read never gives a
+/// mixed pair.
+#[test]
+fn status_reports_one_program_status_answer() {
+    let fake = FakeRex::start("rex-status-pair");
+    let pane = fake.add_block(
+        INSTANCE,
+        json!({"status_seq": [[{"state": "working"}], [{"state": "done"}]]}),
+    );
+    let status = json_payload(
+        &fake.cli(&["status", "--target", &pane, "--format", "json"]),
+        "status",
+    );
+    let pair = (
+        status["host_state"].as_str().unwrap_or_default(),
+        status["host_word"].as_str().unwrap_or_default(),
+    );
+    assert!(
+        matches!(pair, ("working", "working") | ("done", "done")),
+        "{status}"
+    );
 }
 
 /// P6.2 as revised (PRD-261212-0226-01 P2.1): the Main record decides Host state

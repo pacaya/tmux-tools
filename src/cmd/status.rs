@@ -116,6 +116,7 @@ fn run_on_registry_host(args: &StatusArgs) -> Result<()> {
                 (!matches!(host.host(), Host::Herdr | Host::Rex) || !value.is_empty())
                     .then(|| value.to_owned())
             };
+            let (host_state, host_word) = host.host_state_and_word(&row.pane_id)?;
             let json = StatusJson {
                 host: host.host(),
                 session: label(&row.session),
@@ -131,8 +132,8 @@ fn run_on_registry_host(args: &StatusArgs) -> Result<()> {
                 min_pane_cols: None,
                 min_pane_rows: None,
                 below_floor: None,
-                host_state: host.host_state(&row.pane_id)?,
-                host_word: host.host_word(&row.pane_id)?,
+                host_state,
+                host_word,
                 resume_command: host.resume_command(&row.pane_id),
             };
             println!("{}", serde_json::to_string_pretty(&json)?);
@@ -186,6 +187,7 @@ fn render_concise(row: &StatusRow, window: &WindowReport) {
 
 fn render_json(row: &StatusRow, window: &WindowReport) -> Result<()> {
     let host = host::current();
+    let (host_state, host_word) = host.host_state_and_word(&row.pane_id)?;
     let json = StatusJson {
         host: host.host(),
         session: Some(row.session.clone()),
@@ -211,8 +213,8 @@ fn render_json(row: &StatusRow, window: &WindowReport) -> Result<()> {
         min_pane_cols: Some(window.min_pane_cols),
         min_pane_rows: Some(window.min_pane_rows),
         below_floor: Some(window.below_floor),
-        host_state: host.host_state(&row.pane_id)?,
-        host_word: host.host_word(&row.pane_id)?,
+        host_state,
+        host_word,
         resume_command: host.resume_command(&row.pane_id),
     };
 

@@ -569,29 +569,37 @@ impl RexHost {
             .max_by_key(|record| record.updated_ns.unwrap_or(0))
     }
 
-    /// P6.2: the Host state of `block`. Any Subagent record in `working` makes it
-    /// `working`; otherwise the Main record maps it, and no Main record is `null`. The
-    /// time is the Main record's `updated_at`.
-    fn reading(&self, block: &str) -> Result<Option<HostStateReading>> {
-        let records = self.status_records(block)?;
-        let main = Self::main_record(&records);
-        let main_state = main.and_then(StatusRecord::host_state);
-        let began_ms = main.and_then(|record| record.updated_ms);
-        if records
+    /// P6.2: whether a Subagent record is `working`, which decides the Host state.
+    fn subagent_working(records: &[StatusRecord]) -> bool {
+        records
             .iter()
             .any(|record| record.subagent && record.state == "working")
-        {
-            return Ok(Some(HostStateReading {
+    }
+
+    /// The Host state of `block`, from one `program_status` read.
+    fn reading(&self, block: &str) -> Result<Option<HostStateReading>> {
+        Ok(Self::reading_of(&self.status_records(block)?))
+    }
+
+    /// P6.2: the Host state of one `program_status` answer. Any Subagent record in
+    /// `working` makes it `working`; otherwise the Main record maps it, and no Main
+    /// record is `null`. The time is the Main record's `updated_at`.
+    fn reading_of(records: &[StatusRecord]) -> Option<HostStateReading> {
+        let main = Self::main_record(records);
+        let main_state = main.and_then(StatusRecord::host_state);
+        let began_ms = main.and_then(|record| record.updated_ms);
+        if Self::subagent_working(records) {
+            return Some(HostStateReading {
                 state: HostState::Working,
                 began_ms,
                 from_subagent: main_state != Some(HostState::Working),
-            }));
+            });
         }
-        Ok(main_state.map(|state| HostStateReading {
+        main_state.map(|state| HostStateReading {
             state,
             began_ms,
             from_subagent: false,
-        }))
+        })
     }
 
     /// `rex capture -s <block> -b <block>` in text format, as lines.
@@ -1528,17 +1536,17 @@ impl HostPort for RexHost {
         is_block_id(value)
     }
 
-    fn host_word(&self, pane: &str) -> Result<Option<String>> {
-        // P6.2: the Main record's raw `state`, or `working` when a Subagent record
-        // decided.
+    fn host_state_and_word(&self, pane: &str) -> Result<(Option<HostState>, Option<String>)> {
+        // P6.2: both from one `program_status` answer. The word is the Main record's raw
+        // `state`, or `working` when a Subagent record decided.
         let records = self.status_records(pane)?;
-        if records
-            .iter()
-            .any(|record| record.subagent && record.state == "working")
-        {
-            return Ok(Some("working".to_owned()));
-        }
-        Ok(Self::main_record(&records).map(|record| record.state.clone()))
+        let state = Self::reading_of(&records).map(|reading| reading.state);
+        let word = if Self::subagent_working(&records) {
+            Some("working".to_owned())
+        } else {
+            Self::main_record(&records).map(|record| record.state.clone())
+        };
+        Ok((state, word))
     }
 
     fn resume_command(&self, pane: &str) -> Option<Vec<String>> {

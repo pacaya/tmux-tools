@@ -720,10 +720,10 @@ pub trait HostPort: Sync {
         false
     }
 
-    /// The host's exact status word for `pane` (`status` JSON `host_word`); `None`
-    /// when the host reports none.
-    fn host_word(&self, _pane: &str) -> Result<Option<String>> {
-        Ok(None)
+    /// The Host state of `pane` with the host's exact status word (`status` JSON
+    /// `host_state` and `host_word`); the word is `None` when the host reports none.
+    fn host_state_and_word(&self, pane: &str) -> Result<(Option<HostState>, Option<String>)> {
+        Ok((self.host_state(pane)?, None))
     }
 
     /// The Resume command of `pane` (`status` and `kill` JSON `resume_command`,

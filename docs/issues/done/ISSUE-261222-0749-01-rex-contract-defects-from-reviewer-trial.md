@@ -2,7 +2,7 @@
 id: ISSUE-261222-0749-01
 kind: issue
 category: bug
-status: in-review
+status: done
 claimed_by: implement-issue@agentmac
 claimed_at: 2026-12-23T04:18:25Z
 brief_contract: agent-brief.v3
@@ -103,3 +103,13 @@ contract:
 ## Code Review
 
 Outcome: ACCEPTED — no findings
+
+## Resolution
+
+- Commit: `fix: four Rex verbs match their contract - refused placement has no side effect, long pane names register, status reports one Host state record, and capture --lines keeps blank lines (ISSUE-261222-0749-01)`
+- ROUTE: claude — deepseek-suspended (code-primary bug fix); TDD: red-green at the CLI seam.
+- Review: Claude and Codex reviewers, no findings; no correction batch. Outcome ACCEPTED.
+- Mutation check: the six new behavior tests fail without the fix and pass with it; the Herdr and Orca `capture --lines 3` guards pass both ways by design.
+- Suite: `cargo test --workspace --features test-fixtures`, run as parallel parts that cover every listed test — PASS, 640 passed, 0 failed.
+- Environment context: none
+- Date: 2026-12-23

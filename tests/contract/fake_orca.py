@@ -21,6 +21,8 @@ It never reaches a real Orca runtime. Its panes live in the JSON file FAKE_ORCA_
 - FAKE_ORCA_SCROLLBACK=<n>: every pane holds the lines `line1`..`line<n>`; its
   screen is the last 5, `terminal read --limit <k>` answers the last k, and a read
   without either answers all.
+- FAKE_ORCA_TAIL=<json list>: `terminal read --limit <k>` answers the last k of these
+  lines instead.
 - FAKE_ORCA_SPLIT_LATE=<n>: `terminal split` answers Orca's split-outcome error
   (`runtime_error`, data `splitId`, `tabId`, `splitMayStillComplete: true`); its
   untitled pane opens in the target's tab only on the <n>-th `terminal list` after
@@ -248,6 +250,8 @@ if path == ["terminal", "read"]:
     if "--screen" in args:
         lines = lines[-5:]
     elif flag("--limit"):
+        if os.environ.get("FAKE_ORCA_TAIL"):
+            lines = json.loads(os.environ["FAKE_ORCA_TAIL"])
         lines = lines[-int(flag("--limit")):]
     answer({"terminal": {"tail": lines}})
 
