@@ -214,9 +214,11 @@ counts when the window is measured — it can push an agent pane below the floor
 none of its own.
 
 Measured values seed the shipped surfaces — `codex` `default` 58×9, `cursor` `default` 36×9,
-`claude` `rich` 26×16, each one step above the cliff in the Problem Statement. `claude` `flat` and
-every other surface are unseeded and take the default. The 2026-08-01 measurement did not record the
-agent versions it ran against; the registry documentation says so, and `validated_version` does not
+`claude` `rich` 26×16, each one step above the cliff in the Problem Statement, and `agy` `default`
+16×9, measured on agy 1.6.2. The `agy` width is one step above its cliff (ready at 15 columns, not at
+14). `agy` has no height cliff, so its height takes the 9 rows of `codex` and `cursor`. `claude`
+`flat` and every other surface are unseeded and take the default. The 2026-08-01 measurement did not
+record the agent versions it ran against; the registry documentation says so, and `validated_version` does not
 cover floors. The default for everything else is **58×16**,
 the componentwise maximum of those. That default is an explicit assumption, not a measurement of
 any particular agent: it is the most conservative thing we can assert for a TUI nobody has tested,
