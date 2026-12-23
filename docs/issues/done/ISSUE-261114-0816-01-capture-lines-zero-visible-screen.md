@@ -2,7 +2,7 @@
 id: ISSUE-261114-0816-01
 kind: issue
 category: bug
-status: in-review
+status: done
 claimed_by: implement-issue@agentmac
 claimed_at: 2026-12-23T04:50:16Z
 brief_contract: agent-brief.v3
@@ -62,3 +62,13 @@ contract:
 Outcome: ACCEPTED — no findings
 
 ## Triage Notes
+
+## Resolution
+
+- Commit: `fix: capture --lines 0 gives the visible screen on tmux, Herdr, and Orca, as it does on Rex (ISSUE-261114-0816-01)`
+- ROUTE: claude — deepseek-suspended (code-primary bug fix); TDD: red-green at the `capture` CLI seam.
+- Review: Claude and Codex reviewers, no findings; no correction batch. Outcome ACCEPTED.
+- Mutation check: `full_smoke` and the new Herdr and Orca `--lines 0` tests fail without the fix and pass with it.
+- Suite: `cargo test --workspace --features test-fixtures` — PASS, 642 passed, 0 failed.
+- Environment context: none
+- Date: 2026-12-23

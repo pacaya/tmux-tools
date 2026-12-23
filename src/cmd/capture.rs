@@ -23,13 +23,8 @@ pub struct CaptureArgs {
 pub fn run(args: &CaptureArgs) -> Result<()> {
     let pane = target::resolve_from_common(&args.common)?;
 
-    // A zero-line tail reads as the visible pane on tmux rather than a zero-length
-    // range, so honour the explicit zero intent here. On Rex `--lines 0` gives the last
-    // `rows` lines (PRD-261112-2108-01 P5.1).
-    if args.lines == Some(0) && !args.all && host::current().host() != host::Host::Rex {
-        let rendered = format::render_capture("", args.common.format);
-        return render_output(args.common.format, &pane, &rendered, 0, None);
-    }
+    // `--lines 0` gives the visible screen on every host, as no `--lines` does.
+    let tail = args.lines.filter(|n| *n > 0);
 
     // `--all` claims full history, but a pane on the alternate screen has no
     // scrollback. The determination reads live pane state rather than any
@@ -38,7 +33,7 @@ pub fn run(args: &CaptureArgs) -> Result<()> {
     // are read at one instant, so a pane that switches screens mid-request
     // cannot report one state's stdout beside the other state's ceiling.
     let host = host::current();
-    let range = capture_range(args.lines, args.all);
+    let range = capture_range(tail, args.all);
     let (raw, scrollback_available) = if args.all {
         let screen = host.capture_with_screen(&pane, range)?;
         (screen.text, Some(!screen.alternate_on))
@@ -47,7 +42,6 @@ pub fn run(args: &CaptureArgs) -> Result<()> {
     };
     // On Rex `--lines n` is exactly the last `n` lines of the capture, blank and repeated
     // lines included (PRD-261112-2108-01 P5.1); only `concise` trims and collapses them.
-    let tail = args.lines.filter(|n| *n > 0);
     let exact_tail = tail.is_some() && host.host() == host::Host::Rex;
     let to_render = match tail {
         Some(n) if !exact_tail => tail_lines(&raw, n),

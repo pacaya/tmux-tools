@@ -3211,6 +3211,42 @@ fn capture_lines_on_orca_trims_trailing_blank_lines() {
     run.close_created();
 }
 
+/// `capture --lines 0` on Orca gives the visible screen, as `capture` with no `--lines`
+/// does.
+#[test]
+fn capture_lines_zero_on_orca_is_the_visible_screen() {
+    let fake = FakeCli::start("capture-zero");
+    let run = fake.run();
+    let name = run.n("c-zero");
+    run.launch(&name, "sleep 30");
+    let capture = |lines: &[&str]| -> Value {
+        let args = [
+            &["capture", "--target", &name, "--format", "json"][..],
+            lines,
+        ]
+        .concat();
+        let out = run.cli(
+            &args,
+            Call {
+                env: vec![("FAKE_ORCA_SCROLLBACK", "7".to_owned())],
+                ..Call::default()
+            },
+        );
+        out.assert_success(&format!("{args:?}"));
+        serde_json::from_str(&out.stdout).unwrap()
+    };
+    let visible = capture(&[]);
+    let zero = capture(&["--lines", "0"]);
+    assert_eq!(
+        zero["output"], "line3\nline4\nline5\nline6\nline7",
+        "{zero}"
+    );
+    assert_eq!(zero["lines"], 5, "{zero}");
+    assert_eq!(zero["output"], visible["output"], "{visible}");
+    assert_eq!(zero["lines"], visible["lines"], "{visible}");
+    run.close_created();
+}
+
 /// ISSUE-261118-0307-01: the Herdr key-hint refusal is Herdr's own; on Orca
 /// `send --literal $'\e'` exits 0 and the runtime receives the byte 0x1B.
 #[test]

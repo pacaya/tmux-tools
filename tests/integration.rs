@@ -404,34 +404,59 @@ fn full_smoke() {
         exec_fail.stdout
     );
 
-    // ---- 5. capture --lines 0 (regression) --------------------------------
-    let cap0 = server.cli(&[
-        "capture",
+    // ---- 5. capture --lines 0 is the visible screen -----------------------
+    // The typed command does not contain the marker, so only its output line does.
+    let zero_marker = "zero-visible-marker";
+    let sent = server.cli(&[
+        "send",
         "--target",
         &shell_name,
-        "--lines",
-        "0",
-        "--format",
-        "json",
+        "printf 'zero-%s-marker\\n' visible",
+        "--enter",
     ]);
-    cap0.assert_success("capture --lines 0");
-    let cap0_json: serde_json::Value =
-        serde_json::from_str(cap0.stdout.trim()).expect("capture --lines 0 JSON should parse");
-    let cap0_output = cap0_json
-        .get("output")
-        .and_then(|v| v.as_str())
-        .expect("capture JSON should have output field");
-    let cap0_lines = cap0_json
-        .get("lines")
-        .and_then(|v| v.as_u64())
-        .expect("capture JSON should have lines field");
-    if !(cap0_output.is_empty() || cap0_lines == 0) {
-        deferred_failures.push(format!(
-            "REGRESSION: capture --lines 0 returned non-empty output (lines={cap0_lines}). \
-             tmux's `capture-pane -S -0 -E -` semantically captures the visible pane; \
-             `--lines 0` should short-circuit to an empty result instead. \
-             Likely fix site: src/cmd/capture.rs::build_capture_args."
-        ));
+    sent.assert_success("send marker line");
+
+    // Compare captures of a settled screen: the marker line, then the next prompt.
+    let started = Instant::now();
+    loop {
+        let screen = server.tmux(&["capture-pane", "-t", &pane_id, "-p"]);
+        let settled = screen
+            .stdout
+            .lines()
+            .skip_while(|line| *line != zero_marker)
+            .skip(1)
+            .any(|line| !line.trim().is_empty());
+        if settled {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the shell pane did not show the marker line and a new prompt:\n{}",
+            screen.stdout
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+
+    for format in ["json", "raw", "concise"] {
+        let visible = server.cli(&["capture", "--target", &shell_name, "--format", format]);
+        visible.assert_success("capture");
+        let zero = server.cli(&[
+            "capture",
+            "--target",
+            &shell_name,
+            "--lines",
+            "0",
+            "--format",
+            format,
+        ]);
+        zero.assert_success("capture --lines 0");
+        if !zero.stdout.contains(zero_marker) || zero.stdout != visible.stdout {
+            deferred_failures.push(format!(
+                "capture --lines 0 --format {format} should be the visible screen.\n\
+                 --lines 0: {:?}\nno --lines: {:?}",
+                zero.stdout, visible.stdout
+            ));
+        }
     }
 
     // ---- 6. spawn-agent codex (conditional) -------------------------------

@@ -24,7 +24,7 @@ Most pane verbs accept `--target <name|id>`, `--format concise|json|raw`, `--ses
 
 `send <TEXT> [--enter] [--literal] [--verify]`: send text to a target pane; `--enter` appends a single Enter, `--literal` uses tmux literal key sending, and `--verify` enables capture-and-retry of Enter (up to 3 attempts) when the bottom line is unchanged. Leave `--verify` off for non-echoing programs (passwords, full-screen TUIs) where retries can double-submit. Example: `tmux-tools send --target shell "cargo test" --enter`.
 
-`capture [--lines N | --all]`: capture the target pane. With no line flag it captures the visible pane; `--lines N` captures the tail range; `--all` requests full scrollback history. A pane on the alternate screen has no tmux scrollback, so `--all` there returns only the visible screen: raw and concise say so on stderr, and JSON reports `scrollback_available: false`. Example: `tmux-tools capture --target build --lines 50`.
+`capture [--lines N | --all]`: capture the target pane. With no line flag it captures the visible pane; `--lines N` captures the tail range, and `--lines 0` gives the visible screen; `--all` requests full scrollback history. A pane on the alternate screen has no tmux scrollback, so `--all` there returns only the visible screen: raw and concise say so on stderr, and JSON reports `scrollback_available: false`. Example: `tmux-tools capture --target build --lines 50`.
 
 `execute <CMD> [--timeout SEC] [--no-wait]`: send a wrapped command to the target pane, wait for unique end markers, and report output, duration, timeout state, and exit code when available. Example: `tmux-tools execute --target shell "cargo test" --format json --timeout 300`.
 
@@ -89,7 +89,7 @@ tmux-tools capture --target build --lines 50
 - `--ready-stable-seconds` (default 2.0) debounces `ready_regex` and `--until`: a match must hold continuously for that long before completing, so a stale indicator visible for one poll can't false-complete. `0` fires on first match. A custom Claude status line can key `ready_regex` off state indicators (`✓ done` / `⏸ waiting`) — see README "Detecting readiness from a custom Claude status line".
 - `--timeout` is a hard ceiling. `TMUX_TOOLS_TIMEOUT` overrides the default timeout for `execute`, `prompt`, and `wait-idle` only when `--timeout` is omitted; an explicit `--timeout` wins.
 - A concise timeout starts with `reason=timed_out duration=<seconds> idle_for=<seconds>` and then the delimited bottom `--hint-lines` non-blank lines. Read that cheap hint between wait windows; capture the full settled result once at the terminator. JSON exposes numeric `idle_for` and leaves `final_capture` unchanged.
-- `capture --lines 0` intentionally returns 0 lines. `--lines` is `Option<u32>`, so zero is not treated as false or unset.
+- `capture --lines 0` gives the visible screen, the same as `capture` with no `--lines` and no `--all`.
 - Idle polling samples the visible pane every 250 ms after stripping ANSI escape sequences.
 
 ## Agent Permission Notes
