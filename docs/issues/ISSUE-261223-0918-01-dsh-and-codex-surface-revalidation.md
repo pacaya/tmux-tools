@@ -32,6 +32,9 @@ contract:
     - relation: requires
       repository: tmux-tools
       record: PRD-260801-0656-01
+    - relation: implementation_after
+      repository: tmux-tools
+      record: ISSUE-261227-2126-01
 ---
 ## Agent Brief
 
