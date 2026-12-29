@@ -2,7 +2,9 @@
 id: ISSUE-261227-2126-01
 kind: issue
 category: bug
-status: ready-for-agent
+status: in-progress
+claimed_by: implement-issue@agentmac
+claimed_at: 2026-12-29T09:15:58Z
 brief_contract: agent-brief.v3
 context: tmux-tools
 terms: [Surface, Validated version]
@@ -65,3 +67,21 @@ contract:
 **Verification and release:** `cargo test --workspace --features test-fixtures` and `cargo test --features vendor-smoke --bin tt-vendor-smoke` pass. The implementer runs the smokes and the live checks on the signed-in CLIs, in a folder that they trust, and puts the results in the closing report; they gate closure. The implementer dismisses the Codex update question without an update. If `Escape` does not stop a turn or two presses close the session on the installed `claude`, stop and return the issue to triage. Release as the next version and install it.
 
 **Out of scope:** the `dsh` surfaces and the `codex` stamp (ISSUE-261223-0918-01); the `agy` stamp; the `cursor` surface; the refusal rules of `interrupt`; the key for panes without a surface; the user's `~/.config/tmux-tools/agents.toml`.
+
+## Context Pack — canonical at claim (2026-12-29T09:15:58Z)
+
+**Contract approval:** `claim-20261229T091558Z` · canonical · revision check complete
+
+**Issue binding:** `tmux-tools:ISSUE-261227-2126-01` · revision `ce832740567e88ef537cc89c1db8c8bfec322d74` · sha256 `34297400efa053cd9865a7bffd72d34865306ede3ce1023afaba4ffebebab139`
+
+**Required source objects:**
+- `tmux-tools:ADR-260919-0146-01#claude-rich-launch` · revision `f4bbcae2e38db7448562a4f8b1f35ba76d871a5f` · sha256 `cff22f618ced30fbd3b0c05b7973df97382a5168dbc0fac4243ee4b912485c7f` · `objects/cff22f618ced30fbd3b0c05b7973df97382a5168dbc0fac4243ee4b912485c7f.md`
+- `tmux-tools:PRD-260918-0323-01#p2-surface` · revision `f4bbcae2e38db7448562a4f8b1f35ba76d871a5f` · sha256 `89e022e32cffd813184bc0c6e201a2e28a09fa2312ddf3c7d27c2898edd794d0` · `objects/89e022e32cffd813184bc0c6e201a2e28a09fa2312ddf3c7d27c2898edd794d0.md`
+- `tmux-tools:PRD-260918-0323-01#p5-interrupt` · revision `f4bbcae2e38db7448562a4f8b1f35ba76d871a5f` · sha256 `93a3ad0c6dbb6f2d5d789705ce3553cc2e325ea347ea6a1a55d50b4a9766297c` · `objects/93a3ad0c6dbb6f2d5d789705ce3553cc2e325ea347ea6a1a55d50b4a9766297c.md`
+- `tmux-tools:PRD-260918-0323-01#p6-resume` · revision `f4bbcae2e38db7448562a4f8b1f35ba76d871a5f` · sha256 `e90bf434162cb4c6fec5dadce8855712f30be73c4c16fe34c0ee1dd90ad102e9` · `objects/e90bf434162cb4c6fec5dadce8855712f30be73c4c16fe34c0ee1dd90ad102e9.md`
+- `tmux-tools:PRD-260918-0323-01#p8-smoke` · revision `f4bbcae2e38db7448562a4f8b1f35ba76d871a5f` · sha256 `e073a2a24ce3b5d9f9a1da38858e4f693c2f3ed2ce9a45c7698f024c39ca8bb2` · `objects/e073a2a24ce3b5d9f9a1da38858e4f693c2f3ed2ce9a45c7698f024c39ca8bb2.md`
+- `tmux-tools:PRD-260918-0323-01#verification` · revision `f4bbcae2e38db7448562a4f8b1f35ba76d871a5f` · sha256 `2e89db6a98088efbeef85354abd3e2f9cb702f71d0c69e5935d22c531a5b0715` · `objects/2e89db6a98088efbeef85354abd3e2f9cb702f71d0c69e5935d22c531a5b0715.md`
+
+**Bundle manifest:** `.planning-contracts/bundles/ISSUE-261227-2126-01/manifest.json`
+
+**Test seam:** the quit check in the `tt-vendor-smoke` tests; the pane of a live `claude` session driven by the `tmux-tools` CLI; the `tt-vendor-smoke` output
