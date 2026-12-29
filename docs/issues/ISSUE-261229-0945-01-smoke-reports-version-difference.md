@@ -2,7 +2,7 @@
 id: ISSUE-261229-0945-01
 kind: issue
 category: enhancement
-status: in-progress
+status: in-review
 claimed_by: implement-issue@agentmac
 claimed_at: 2026-12-29T09:53:34Z
 brief_contract: agent-brief.v3
@@ -61,3 +61,9 @@ contract:
 **Bundle manifest:** `.planning-contracts/bundles/ISSUE-261229-0945-01/manifest.json`
 
 **Test seam:** the version check in the `tt-vendor-smoke` tests; the `tt-vendor-smoke agy.default` output; the README.md text
+
+## Provenance
+
+| Role | Harness | Model | Effort | Session | Findings (reported / kept / only this reviewer) |
+|---|---|---|---|---|---|
+| implementer | Claude Code 2.1.358 | claude-opus-5-6 | medium | a56b80ba-1e93-40a9-99c5-9614c38ee946 / agent ab48d36add9082ac1 | – |
