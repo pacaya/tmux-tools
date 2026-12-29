@@ -62,8 +62,15 @@ contract:
 
 **Test seam:** the version check in the `tt-vendor-smoke` tests; the `tt-vendor-smoke agy.default` output; the README.md text
 
+## Code Review
+
+Outcome: ACCEPTED — no findings
+
 ## Provenance
 
 | Role | Harness | Model | Effort | Session | Findings (reported / kept / only this reviewer) |
 |---|---|---|---|---|---|
 | implementer | Claude Code 2.1.358 | claude-opus-5-6 | medium | a56b80ba-1e93-40a9-99c5-9614c38ee946 / agent ab48d36add9082ac1 | – |
+| reviewer | Claude Code 2.1.358 | claude-opus-5-6 | high | c94f65e3-67d9-47df-983f-dcb3eb6a4c2a | 0 / 0 / 0 |
+| reviewer | Codex 0.180.0 | gpt-6.2-sol | high | 01a2c13c-7c29-76c3-b143-688cd5d6a243 | 0 / 0 / 0 |
+| adjudicator | Claude Code 2.1.358 | claude-opus-5-6 | medium | a56b80ba-1e93-40a9-99c5-9614c38ee946 | – |

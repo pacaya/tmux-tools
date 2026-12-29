@@ -1,19 +1,19 @@
 {
-  "approval_id": "review-20261229T095723Z",
+  "approval_id": "accepted-20261229T100525Z",
   "approval_object": "approval.json",
-  "approval_sha256": "6f2d767d874204607f15b5bf983ddf69376b7dfc5fd00ca300e8b79f792d85c2",
+  "approval_sha256": "7a9df9d026c8327101f010a7d45b0f308c083dfbf2371082122bd9bfca7da984",
   "entries": [
     {
-      "approved_revision": "94a53f69baa904cb29ca3ef20f1bdd91be82eec6",
-      "bytes": 4430,
-      "object": "objects/33692a171c337b2bcd0c001a1be322d01a3212600dd0606554c5ae9f86d863f7.md",
+      "approved_revision": "2108237355bd065a7f418394f4f9344145a43a95",
+      "bytes": 4803,
+      "object": "objects/086c4fd6f16a65a5955fcb1a85468c9ec8045c918257f777959c14570998dac3.md",
       "origin": {
         "path": "docs/issues/ISSUE-261229-0945-01-smoke-reports-version-difference.md",
         "repository": "tmux-tools",
-        "revision": "4aca5ac89d53ebbd3b4e03cf88caa2f2b33fbf11"
+        "revision": "655f72453af3fc9f4e1c699e90f528a8a0945fa3"
       },
       "role": "issue",
-      "sha256": "33692a171c337b2bcd0c001a1be322d01a3212600dd0606554c5ae9f86d863f7",
+      "sha256": "086c4fd6f16a65a5955fcb1a85468c9ec8045c918257f777959c14570998dac3",
       "target": "tmux-tools:ISSUE-261229-0945-01"
     },
     {
@@ -23,7 +23,7 @@
       "origin": {
         "path": "docs/prd/PRD-260918-0323-01-agent-surfaces-and-pane-io.md",
         "repository": "tmux-tools",
-        "revision": "4aca5ac89d53ebbd3b4e03cf88caa2f2b33fbf11"
+        "revision": "655f72453af3fc9f4e1c699e90f528a8a0945fa3"
       },
       "role": "source",
       "sha256": "dc6d07660aa74b83c42c9f41dc4cea5e3a9cc798934128cb5c46ddea4353ce22",
@@ -36,7 +36,7 @@
       "origin": {
         "path": "docs/prd/PRD-260918-0323-01-agent-surfaces-and-pane-io.md",
         "repository": "tmux-tools",
-        "revision": "4aca5ac89d53ebbd3b4e03cf88caa2f2b33fbf11"
+        "revision": "655f72453af3fc9f4e1c699e90f528a8a0945fa3"
       },
       "role": "source",
       "sha256": "095d78b3194a7b9cd5302f8caed381956a06aa69e14ff6271c5dd38499565566",
