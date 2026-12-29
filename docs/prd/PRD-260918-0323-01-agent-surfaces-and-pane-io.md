@@ -256,7 +256,10 @@ smoke, never by `cargo test`.
 - Per agent and surface: flat surface still non-alternate-screen, a large paste still arriving as
   one submission, `ready_regex` and `busy_regex` still matching their states, and whether the
   interrupt key quits when idle.
-- It records the agent version validated, as `agents.toml` already does for codex and claude.
+- Each surface's stamp records the agent version that the smoke last measured. The smoke reports a
+  difference between the stamp and the installed version; the difference does not fail the smoke.
+- Run the smoke when an agent misbehaves, or when a surface or the smoke changes. A new agent version
+  alone requires no run and no new stamp. Update a stamp only with another change to that surface.
 - It is the source of the validated patterns P2 requires before a flat surface becomes a default.
 - Live agent binaries do not run in `cargo test`.
 
@@ -306,8 +309,8 @@ Representative scenarios, each independently observable at the primary seam:
 - `interrupt` against a quit-hazard surface on a pane spawned with caller-supplied trailing
   arguments is refused while the fixture renders its busy footer.
 
-Release is a version bump of a local CLI; no deploy step, and no rollback beyond git revert. P8's
-smoke is re-run and re-stamped when a driven agent's version changes.
+Release is a version bump of a local CLI; no deploy step, and no rollback beyond git revert. P8
+states when the smoke runs and when a stamp changes.
 
 ## Out of Scope
 
