@@ -2,7 +2,7 @@
 id: ISSUE-261227-2126-01
 kind: issue
 category: bug
-status: in-review
+status: done
 claimed_by: implement-issue@agentmac
 claimed_at: 2026-12-29T09:15:58Z
 brief_contract: agent-brief.v3
@@ -95,3 +95,24 @@ Outcome: ACCEPTED — no findings
 | Role | Harness | Model | Effort | Session | Findings (reported / kept / only this reviewer) |
 |---|---|---|---|---|---|
 | implementer | Claude Code 2.1.358 | claude-opus-5-6 | medium | 0c38ea9e-4f4a-4b8f-a9ac-4ccbddbeaa00 / agent a3d3fb3f71401bcac | – |
+| reviewer | Claude Code 2.1.358 | claude-opus-5-6 | high | 922afb2b-f80a-45f9-8597-a07f4ce2f614 | 0 / 0 / 0 |
+| reviewer | Codex 0.180.0 | gpt-6.2-sol | high | 01a2c123-7032-7933-b6d4-a1dc8ad0d2b5 | 0 / 0 / 0 |
+| adjudicator | Claude Code 2.1.358 | claude-opus-5-6 | medium | 0c38ea9e-4f4a-4b8f-a9ac-4ccbddbeaa00 | – |
+
+## Resolution
+
+- Commit: `fix: tmux-tools interrupt sends Escape to claude, and the vendor smoke presses the interrupt key twice; released as 0.13.1 (ISSUE-261227-2126-01)`
+- ROUTE: claude — deepseek-suspended (code-primary registry and smoke change with supporting docs); TDD: red-green at the smoke quit check.
+- Review: Claude and Codex reviewers, no findings; no correction batch. Outcome ACCEPTED.
+- Mutation check: the three new quit-check tests and the changed declarations test fail without the change and pass with it.
+- Suite: `cargo test --workspace --features test-fixtures` run in parallel parts (650), plus the `tt-vendor-smoke` unit tests (9) — PASS, 659 passed, 0 failed.
+- Live checks on claude 2.1.358, `rich` and `flat` (logs in `/Users/Shared/Data/agent-tmp/run-2126-01/`):
+  - Two fast `interrupt` calls on an idle session: the session stays open; after one more `Escape` it answers a new prompt.
+  - One `interrupt` while generating: the turn stops and the session stays open.
+  - `spawn-agent claude --surface flat --resume <id>` opens the session; confirmed before the `flat` stamp moved.
+  - `tt-vendor-smoke claude.rich claude.flat`: RESULT: PASS, both stamps match. With the old `C-c` key it fails on both surfaces.
+- `tt-vendor-smoke codex.default agy.default`: the quit check passes on both and the large paste passes on agy. The totals in the last runs are FAIL on out-of-scope stamps only: codex 0.180.0 against 0.168.0, and agy 1.6.5 against 1.6.3 (agy updated itself during the run).
+- Seen one time, cause unknown: in the first codex smoke the generating turn never settled; it did not repeat in the second run.
+- Release: 0.13.1, installed with `cargo install --path .`; no tag and no push.
+- Environment context: /Users/Shared/Data/agent-tmp/env-context-2126-01.md sha256=bbb367ee4109c3c7b8ce93b010bb3b8834ff8fc4464d944656d99a9374514238; no ENVIRONMENT_CONFLICT
+- Date: 2026-12-29
