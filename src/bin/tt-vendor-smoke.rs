@@ -25,8 +25,10 @@
 //!   sentinel in the composer region of an inline-expanding surface) must be
 //!   present and no turn may start across a sampled stability window, with
 //!   transcript growth and busy frames as independent turn evidence;
-//! - confirms a positive stable idle, then sends the declared `interrupt_key` and
-//!   checks whether the agent quits, comparing the result with `quit_when_idle`;
+//! - confirms a positive stable idle, then sends the declared `interrupt_key` two
+//!   times, the second time immediately after the first, and checks whether the agent
+//!   quits after either press, comparing the result with `quit_when_idle`; the later
+//!   checks run in a new pane, so no menu from the second press is open;
 //! - for the `claude` `rich` surface, measures the declared resume syntax: a session
 //!   started with a known identifier and one finished turn is relaunched through the
 //!   declared syntax and must show that turn's reply again.
@@ -389,24 +391,69 @@ fn check_surface(server: &Server, registry: &Registry, scope: &InScope) -> Resul
     }
 
     // --- quit-when-idle ------------------------------------------------------
-    // Send the interrupt key only after a positive, independently established idle
-    // window; a timeout here is a failure, not a pass.
-    match wait_for_stable_idle(server, &session, &boot) {
+    check_quit(server, &session, scope, surface, &boot, &mut failures)?;
+
+    // --- large paste as one submission --------------------------------------
+    // The quit check ended its pane; launch a new one for the paste check.
+    let paste_session = format!("{session}-paste");
+    tmux_new_session(server, &paste_session, &cmd)?;
+    match wait_for_stable_idle(server, &paste_session, &boot) {
         Ok(Some(_)) => {
-            tmux_ok(
-                server,
-                &["send-keys", "-t", &session, &surface.interrupt_key],
-            )?;
+            check_large_paste(server, &paste_session, scope, &patterns, &mut failures)?;
+        }
+        Ok(None) => failures.push(format!(
+            "{}.{}: paste-check pane never reached a content-stable idle window",
+            scope.agent, scope.surface
+        )),
+        Err(error) => failures.push(format!(
+            "{}.{}: paste check could not confirm idle: {error:#}",
+            scope.agent, scope.surface
+        )),
+    }
+
+    kill_session(server, &paste_session);
+
+    // --- resume --------------------------------------------------------------
+    if scope.measure_resume {
+        check_resume(server, registry, scope, &boot, &mut failures)?;
+    }
+    Ok(failures)
+}
+
+/// Send the declared `interrupt_key` to the idle agent two times, the second time
+/// immediately after the first, and compare whether the agent quits after either press
+/// with the declared `quit_when_idle`. The keys go out only after a positive,
+/// independently established idle window; a timeout there is a failure, not a pass.
+///
+/// The check ends the session: a second press can leave a menu open (claude's Rewind),
+/// so a later check must start a new pane to get the agent's normal input box.
+fn check_quit(
+    server: &Server,
+    session: &str,
+    scope: &InScope,
+    surface: &Surface,
+    boot: &Regex,
+    failures: &mut Vec<String>,
+) -> Result<()> {
+    match wait_for_stable_idle(server, session, boot) {
+        Ok(Some(_)) => {
+            let press = ["send-keys", "-t", session, &surface.interrupt_key];
+            tmux_ok(server, &press)?;
+            let second = tmux_ok(server, &press);
             sleep(Duration::from_secs(3));
-            let quit_observed = !session_alive(server, &session);
+            let quit_observed = !session_alive(server, session);
+            // The second press can fail only because the first one already quit the agent.
+            if !quit_observed {
+                second?;
+            }
             if quit_observed == surface.quit_when_idle {
                 pass(&format!(
-                    "interrupt_key {} quits idle={} matches quit_when_idle",
+                    "interrupt_key {} pressed twice quits idle={} matches quit_when_idle",
                     surface.interrupt_key, quit_observed
                 ));
             } else {
                 failures.push(format!(
-                    "{}.{}: declared quit_when_idle={} but sending {} while idle quit={}",
+                    "{}.{}: declared quit_when_idle={} but pressing {} twice while idle quit={}",
                     scope.agent,
                     scope.surface,
                     surface.quit_when_idle,
@@ -424,38 +471,8 @@ fn check_surface(server: &Server, registry: &Registry, scope: &InScope) -> Resul
             scope.agent, scope.surface
         )),
     }
-
-    // --- large paste as one submission --------------------------------------
-    // A quit-when-idle surface's pane is gone; relaunch it for the paste check.
-    let paste_session = if session_alive(server, &session) {
-        session.clone()
-    } else {
-        let fresh = format!("{session}-paste");
-        tmux_new_session(server, &fresh, &cmd)?;
-        fresh
-    };
-    match wait_for_stable_idle(server, &paste_session, &boot) {
-        Ok(Some(_)) => {
-            check_large_paste(server, &paste_session, scope, &patterns, &mut failures)?;
-        }
-        Ok(None) => failures.push(format!(
-            "{}.{}: paste-check pane never reached a content-stable idle window",
-            scope.agent, scope.surface
-        )),
-        Err(error) => failures.push(format!(
-            "{}.{}: paste check could not confirm idle: {error:#}",
-            scope.agent, scope.surface
-        )),
-    }
-
-    kill_session(server, &session);
-    kill_session(server, &paste_session);
-
-    // --- resume --------------------------------------------------------------
-    if scope.measure_resume {
-        check_resume(server, registry, scope, &boot, &mut failures)?;
-    }
-    Ok(failures)
+    kill_session(server, session);
+    Ok(())
 }
 
 /// Measure the declared resume syntax live: start the surface with a known session
@@ -1294,5 +1311,69 @@ mod tests {
             5013
         )
         .is_err());
+    }
+
+    /// A stand-in agent on a private tmux server. It draws a prompt, waits for a key,
+    /// and then runs `on_key`, where `second` holds the key that arrived within one
+    /// second of the first (empty when none did).
+    fn fake_agent(name: &str, on_key: &str) -> Server {
+        let server = Server {
+            socket: format!("tt-vendor-smoke-test-{name}-{}", std::process::id()),
+        };
+        let script = format!(
+            "stty raw -echo; printf 'FAKE AGENT'; while :; do \
+             stty min 1 time 0; first=$(dd bs=1 count=1 2>/dev/null); \
+             stty min 0 time 10; second=$(dd bs=1 count=1 2>/dev/null); \
+             {on_key}; done"
+        );
+        let argv = ["sh".to_owned(), "-c".to_owned(), script];
+        tmux_new_session(&server, "agent", &shell_command(&argv)).unwrap();
+        server
+    }
+
+    /// The failures the quit check reports for the stand-in agent.
+    fn quit_failures(server: &Server, key: &str, quit_when_idle: bool) -> Vec<String> {
+        let mut surface = Surface::default();
+        surface.interrupt_key = key.to_owned();
+        surface.quit_when_idle = quit_when_idle;
+        let boot = Regex::new("FAKE AGENT").unwrap();
+        let mut failures = Vec::new();
+        check_quit(
+            server,
+            "agent",
+            &IN_SCOPE[0],
+            &surface,
+            &boot,
+            &mut failures,
+        )
+        .unwrap();
+        failures
+    }
+
+    #[test]
+    fn an_agent_that_quits_only_on_an_immediate_second_press_is_a_quit_hazard() {
+        let server = fake_agent("second", r#"[ -n "$second" ] && exit 0"#);
+        let failures = quit_failures(&server, "C-c", false);
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(failures[0].contains("quit=true"), "{failures:?}");
+    }
+
+    #[test]
+    fn an_agent_that_quits_on_the_first_press_matches_a_declared_quit_hazard() {
+        let server = fake_agent("first", ":");
+        // End the agent inside the first press, so the second one finds no pane.
+        let quit = ["set-hook", "-g", "after-send-keys", "kill-session -t agent"];
+        tmux_ok(&server, &quit).unwrap();
+        assert_eq!(quit_failures(&server, "C-c", true), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_quit_check_leaves_no_pane_with_a_menu_from_the_second_press() {
+        let server = fake_agent("menu", r#"[ -n "$second" ] && printf 'MENU'"#);
+        assert_eq!(
+            quit_failures(&server, "Escape", false),
+            Vec::<String>::new()
+        );
+        assert!(!session_alive(&server, "agent"));
     }
 }

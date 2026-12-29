@@ -146,8 +146,12 @@ fn build_all() -> BTreeMap<String, AgentSpec> {
                             ],
                             // The interface enables bracketed paste; the declared
                             // capability is expectation only and the live flag is read before
-                            // pasting. Measured live: C-c does not quit claude while idle.
+                            // pasting.
                             bracketed_paste: true,
+                            // Escape stops a turn and does not quit an idle claude: two
+                            // fast presses open the Rewind menu, and one more closes it.
+                            // C-c is not used: two fast presses quit claude.
+                            interrupt_key: "Escape".to_owned(),
                             quit_when_idle: false,
                             // ADR-260919-0146-01#claude-rich-launch item 4: the footer's
                             // `· esc to interrupt` segment shows only while a turn runs; it
@@ -156,11 +160,11 @@ fn build_all() -> BTreeMap<String, AgentSpec> {
                             busy_regex: Some(
                                 r"(?m)· esc to interrupt(?: · [^·\n]*)*\s*$".to_owned(),
                             ),
-                            validated_version: Some("claude 2.1.348".to_owned()),
+                            validated_version: Some("claude 2.1.358".to_owned()),
                             // Resume: `claude --resume <session-id>` (also `-r`), where the
                             // session id is a UUID. With no id claude opens an interactive
                             // session picker, which P6 refuses. Measured live by the P8
-                            // smoke against claude 2.1.348.
+                            // smoke against claude 2.1.358.
                             resume: resume("--resume {id}", UUID_SHAPE),
                             // Floor: one step above the 2026-08-01 cliff (at 14 rows a
                             // `ready_lines = 0` scan no longer finds the sentinel), measured
@@ -178,8 +182,11 @@ fn build_all() -> BTreeMap<String, AgentSpec> {
                             // No ready_regex/busy_regex: `--ax-screen-reader` has no native
                             // idle/busy chrome. See the comment above.
                             bracketed_paste: true,
+                            // As on `rich`: C-c is not used, because two fast presses
+                            // quit claude.
+                            interrupt_key: "Escape".to_owned(),
                             quit_when_idle: false,
-                            validated_version: Some("claude 2.1.325".to_owned()),
+                            validated_version: Some("claude 2.1.358".to_owned()),
                             // `--ax-screen-reader` selects the rendering; it does not change
                             // resume, so the flat surface declares the same syntax and shape.
                             resume: resume("--resume {id}", UUID_SHAPE),
@@ -635,8 +642,8 @@ mod tests {
         let agents = all();
 
         let expected = [
-            ("claude", "rich", true, false, "C-c", "claude 2.1.348"),
-            ("claude", "flat", true, false, "C-c", "claude 2.1.325"),
+            ("claude", "rich", true, false, "Escape", "claude 2.1.358"),
+            ("claude", "flat", true, false, "Escape", "claude 2.1.358"),
             ("codex", "default", true, true, "C-c", "codex-cli 0.168.0"),
             ("agy", "default", true, false, "Escape", "agy 1.6.3"),
         ];
