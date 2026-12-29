@@ -2,7 +2,9 @@
 id: ISSUE-261229-0945-01
 kind: issue
 category: enhancement
-status: ready-for-agent
+status: in-progress
+claimed_by: implement-issue@agentmac
+claimed_at: 2026-12-29T09:53:34Z
 brief_contract: agent-brief.v3
 context: tmux-tools
 terms: [Surface, Validated version]
@@ -45,3 +47,17 @@ contract:
 **Verification and release:** `cargo test --workspace --features test-fixtures` and `cargo test --features vendor-smoke --bin tt-vendor-smoke` pass. The implementer runs the `agy` smoke on the signed-in CLI, in a folder that it trusts, and puts the result in the closing report; it gates closure. No separate release; the smoke is not part of the installed tool.
 
 **Out of scope:** every surface value and stamp; the other smoke checks; the rule that a flat surface needs a stamp before it becomes the default.
+
+## Context Pack — canonical at claim (2026-12-29T09:53:34Z)
+
+**Contract approval:** `claim-20261229T095334Z` · canonical · revision check complete
+
+**Issue binding:** `tmux-tools:ISSUE-261229-0945-01` · revision `7557a0c119d9c42f241ec63c200a690b34896fca` · sha256 `f5b6ae0eccf4afee6b9754950bc474d84721da708b10a2c27d3401a42b57f910`
+
+**Required source objects:**
+- `tmux-tools:PRD-260918-0323-01#p8-smoke` · revision `64aa2ea7e493d1e929a5e14e947d848712695a16` · sha256 `dc6d07660aa74b83c42c9f41dc4cea5e3a9cc798934128cb5c46ddea4353ce22` · `objects/dc6d07660aa74b83c42c9f41dc4cea5e3a9cc798934128cb5c46ddea4353ce22.md`
+- `tmux-tools:PRD-260918-0323-01#verification` · revision `64aa2ea7e493d1e929a5e14e947d848712695a16` · sha256 `095d78b3194a7b9cd5302f8caed381956a06aa69e14ff6271c5dd38499565566` · `objects/095d78b3194a7b9cd5302f8caed381956a06aa69e14ff6271c5dd38499565566.md`
+
+**Bundle manifest:** `.planning-contracts/bundles/ISSUE-261229-0945-01/manifest.json`
+
+**Test seam:** the version check in the `tt-vendor-smoke` tests; the `tt-vendor-smoke agy.default` output; the README.md text
