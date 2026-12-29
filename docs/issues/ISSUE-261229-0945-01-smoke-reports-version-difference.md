@@ -2,7 +2,7 @@
 id: ISSUE-261229-0945-01
 kind: issue
 category: enhancement
-status: needs-triage
+status: ready-for-agent
 brief_contract: agent-brief.v3
 context: tmux-tools
 terms: [Surface, Validated version]
