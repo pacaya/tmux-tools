@@ -1,5 +1,5 @@
 {
-  "approval_id": "artifact-0945-01-ready-1",
+  "approval_id": "claim-20261229T095334Z",
   "impact_disposition": {
     "checked_revisions": [
       {
@@ -16,8 +16,8 @@
     "status": "accepted"
   },
   "issue": {
-    "revision": "7557a0c119d9c42f241ec63c200a690b34896fca",
-    "sha256": "f5b6ae0eccf4afee6b9754950bc474d84721da708b10a2c27d3401a42b57f910",
+    "revision": "35fdc22cd7e2271d7ae9a89794e5ab37f457093b",
+    "sha256": "73248a21511c1090267da6b618a9053a0770739b78280d740a296349317539a8",
     "target": "tmux-tools:ISSUE-261229-0945-01"
   },
   "resolution_mode": "canonical",
