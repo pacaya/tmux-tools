@@ -2,7 +2,7 @@
 id: ISSUE-261227-2126-01
 kind: issue
 category: bug
-status: in-progress
+status: in-review
 claimed_by: implement-issue@agentmac
 claimed_at: 2026-12-29T09:15:58Z
 brief_contract: agent-brief.v3
@@ -85,3 +85,9 @@ contract:
 **Bundle manifest:** `.planning-contracts/bundles/ISSUE-261227-2126-01/manifest.json`
 
 **Test seam:** the quit check in the `tt-vendor-smoke` tests; the pane of a live `claude` session driven by the `tmux-tools` CLI; the `tt-vendor-smoke` output
+
+## Provenance
+
+| Role | Harness | Model | Effort | Session | Findings (reported / kept / only this reviewer) |
+|---|---|---|---|---|---|
+| implementer | Claude Code 2.1.358 | claude-opus-5-6 | medium | 0c38ea9e-4f4a-4b8f-a9ac-4ccbddbeaa00 / agent a3d3fb3f71401bcac | – |
