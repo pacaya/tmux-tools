@@ -2,7 +2,7 @@
 id: ISSUE-261227-2126-01
 kind: issue
 category: bug
-status: needs-triage
+status: ready-for-agent
 brief_contract: agent-brief.v3
 context: tmux-tools
 terms: [Surface, Validated version]
@@ -50,7 +50,7 @@ contract:
 
 **Required change:**
 - The built-in `claude` `rich` and `flat` surfaces declare `Escape` as the interrupt key and keep `quit_when_idle = false`.
-- The smoke's quit check sends the declared key two times to an idle agent, the second time immediately after the first. The agent counts as quitting when it exits after either press. The check compares that result with `quit_when_idle`.
+- The smoke's quit check sends the declared key two times to an idle agent, the second time immediately after the first. The agent counts as quitting when it exits after either press. The check compares that result with `quit_when_idle`. On every surface, the checks after the quit check start from the agent's normal input box, with no menu open from the second press.
 - The `validated_version` of both `claude` surfaces names the installed version after the smoke passes. Before the `flat` stamp moves, confirm its resume syntax on that version; the smoke confirms it only for `rich`.
 - README.md and SKILL.md state that `interrupt` sends `Escape` to `claude`, that two fast presses on an idle session open the Rewind menu, that a prompt sent while this menu is open can be lost, and that one more `Escape` closes it. README.md describes the second press in the smoke.
 
@@ -59,7 +59,7 @@ contract:
 - [ ] Given a `claude` pane on each surface that is generating, when `tmux-tools interrupt` runs one time, then the turn stops and the session stays open, observable in the pane.
 - [ ] Given an idle agent that quits only on an immediate second press and a surface that declares `quit_when_idle = false`, when the smoke's quit check runs, then it reports a failure, observable in the `tt-vendor-smoke` tests.
 - [ ] Given the installed `claude`, when `tt-vendor-smoke claude.rich claude.flat` runs, then it prints `RESULT: PASS` and the version equals both `validated_version` stamps, observable at the smoke output.
-- [ ] Given the installed `codex` and `agy`, when `tt-vendor-smoke codex.default agy.default` runs, then the quit check passes for both surfaces, observable at the smoke output.
+- [ ] Given the installed `codex` and `agy`, when `tt-vendor-smoke codex.default agy.default` runs, then the quit check passes for both surfaces and the large-paste check passes for `agy.default`, observable at the smoke output.
 - [ ] Given an existing `claude` session, when `spawn-agent claude --surface flat --resume <id>` runs with its identifier, then that session opens, observable in the pane.
 
 **Verification and release:** `cargo test --workspace --features test-fixtures` and `cargo test --features vendor-smoke --bin tt-vendor-smoke` pass. The implementer runs the smokes and the live checks on the signed-in CLIs, in a folder that they trust, and puts the results in the closing report; they gate closure. The implementer dismisses the Codex update question without an update. If `Escape` does not stop a turn or two presses close the session on the installed `claude`, stop and return the issue to triage. Release as the next version and install it.
