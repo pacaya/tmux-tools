@@ -40,7 +40,7 @@ contract:
 
 **Outcome and scope:** `tt-vendor-smoke` passes for `dsh.flat` and `codex.default` on the installed `dsh` and `codex`, their Validated version stamps name those versions, README.md states that the `dsh` `rich` surface was last validated on `dsh 0.1.5-rc.1`, and the Codex text in README.md and SKILL.md agrees with the built-in registry.
 
-**Required sources:** PRD-260918-0323-01 P2 (surface fields; `dsh` is documented, not built in), P6 (resume syntax and identifier shape), P8 (smoke checks and stamp), Verification and release (re-run and re-stamp when an agent's version changes); PRD-260801-0656-01 § Floor: per surface, in the registry.
+**Required sources:** PRD-260918-0323-01 P2 (surface fields; `dsh` is documented, not built in), P6 (resume syntax and identifier shape), P8 (smoke checks and stamp), Verification and release (test seams, release); PRD-260801-0656-01 § Floor: per surface, in the registry.
 
 **Current observable:**
 - `tt-vendor-smoke dsh.flat` fails on dsh 0.3.0-rc.4: the stamp is `dsh 0.1.5-rc.1`, and the large-paste check does not find the end of the paste in the composer. The `dsh.rich` stamp names the same old version, and that surface cannot start here: the installed dsh has no `tui` profile.
