@@ -44,8 +44,9 @@ fn build_all() -> BTreeMap<String, AgentSpec> {
                 // (src/bin/tt-vendor-smoke.rs) measured against codex-cli 0.168.0
                 // and stamped below. The status line is one of the bottom two non-blank
                 // lines (on 0.167.0 it sits directly below the composer), so
-                // ready_lines = 2. Re-run the smoke and re-stamp the version when codex
-                // changes.
+                // ready_lines = 2. Run the smoke again when codex misbehaves, or when this
+                // surface or the smoke changes. A new codex version alone requires no run
+                // and no new stamp; update the stamp only with another change to the surface.
                 surfaces: BTreeMap::from([(
                     "default".to_owned(),
                     Surface {
@@ -129,8 +130,10 @@ fn build_all() -> BTreeMap<String, AgentSpec> {
                 //
                 // The native declarations below (bracketed paste, quit hazard, resume, and
                 // the rich `busy_regex`) are measured by the P8 smoke
-                // (src/bin/tt-vendor-smoke.rs); re-run it and re-stamp
-                // `validated_version` when claude changes.
+                // (src/bin/tt-vendor-smoke.rs). Run it again when claude misbehaves, or when
+                // a surface or the smoke changes. A new claude version alone requires no run
+                // and no new stamp; update `validated_version` only with another change to
+                // that surface.
                 surfaces: BTreeMap::from([
                     (
                         "rich".to_owned(),
@@ -286,8 +289,10 @@ fn build_all() -> BTreeMap<String, AgentSpec> {
                         // not match, so the pane is `unknown` and Idle detection ends
                         // the wait.
                         busy_regex: Some(r"(?m)^esc to cancel[^⚑\n]*\s*\z".to_owned()),
-                        // Measured live by the P8 smoke (src/bin/tt-vendor-smoke.rs);
-                        // re-run it and re-stamp the version when agy changes.
+                        // Measured live by the P8 smoke (src/bin/tt-vendor-smoke.rs). Run it
+                        // again when agy misbehaves, or when this surface or the smoke
+                        // changes. A new agy version alone requires no run and no new stamp;
+                        // update the stamp only with another change to the surface.
                         bracketed_paste: true,
                         // Escape stops a turn and does not quit an idle agy. C-c is not
                         // used: after one C-c at idle, a second one quits agy.

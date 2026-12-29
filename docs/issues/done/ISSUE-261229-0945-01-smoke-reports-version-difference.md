@@ -2,7 +2,7 @@
 id: ISSUE-261229-0945-01
 kind: issue
 category: enhancement
-status: in-review
+status: done
 claimed_by: implement-issue@agentmac
 claimed_at: 2026-12-29T09:53:34Z
 brief_contract: agent-brief.v3
@@ -74,3 +74,18 @@ Outcome: ACCEPTED — no findings
 | reviewer | Claude Code 2.1.358 | claude-opus-5-6 | high | c94f65e3-67d9-47df-983f-dcb3eb6a4c2a | 0 / 0 / 0 |
 | reviewer | Codex 0.180.0 | gpt-6.2-sol | high | 01a2c13c-7c29-76c3-b143-688cd5d6a243 | 0 / 0 / 0 |
 | adjudicator | Claude Code 2.1.358 | claude-opus-5-6 | medium | a56b80ba-1e93-40a9-99c5-9614c38ee946 | – |
+
+## Resolution
+
+- Commit: `feat: tt-vendor-smoke reports a version difference as information, and only a failed check fails the smoke (ISSUE-261229-0945-01)`
+- ROUTE: claude — deepseek-suspended (code-primary smoke change with supporting docs and comments); TDD: red-green at the smoke version check.
+- Review: Claude and Codex reviewers, no findings; no correction batch. Outcome ACCEPTED.
+- Mutation check: the five new version-check tests fail with the related production line reverted or mutated, and pass with the change.
+- A `--version` that prints no version number, or a stamp without one, still fails the smoke, as before: there are no two versions to compare.
+- Suite: `cargo test --workspace --features test-fixtures` run in parallel parts (650), plus the `tt-vendor-smoke` unit tests (14) — PASS, 664 passed, 0 failed. `live_claude_spawns_a_teammate_with_no_refusal_outside_the_fixture` returns early without `TMUX_TOOLS_LIVE_CLAUDE=1`, so it checked nothing in this run.
+- Live check: `tt-vendor-smoke agy.default` on agy 1.6.5, stamp `agy 1.6.3`, exit code 0 (log: `/Users/Shared/Data/agent-tmp/run-0945-01/agy-default-smoke.log`):
+  - `INFO validated_version "agy 1.6.3" differs from live "1.6.5" (reported, not failed)`
+  - the six other checks PASS; `RESULT: PASS`
+- Release: none; no push.
+- Environment context: /Users/Shared/Data/agent-tmp/env-context-0945-01.md sha256=1b4a898e7c1c32985f9cb84a92ea7db748e4bc5bc400c9c9bad1312122fd7df1; no ENVIRONMENT_CONFLICT
+- Date: 2026-12-29
