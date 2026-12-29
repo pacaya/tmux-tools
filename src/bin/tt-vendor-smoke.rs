@@ -5,7 +5,8 @@
 //! README-documented `dsh` surface this smoke:
 //!
 //! - compares the live `--version` with the surface's `validated_version` stamp by
-//!   exact version-token equality;
+//!   exact version-token equality; a difference is reported as an `INFO` line and does
+//!   not fail the smoke, but a missing stamp or an unreadable `--version` does;
 //! - launches the agent on that surface and checks that a flat surface (including
 //!   `codex` `default`, launched with `--no-alt-screen`), and the classic-scroll
 //!   `claude` `rich` surface, is not on the alternate screen;
@@ -33,7 +34,7 @@
 //!   started with a known identifier and one finished turn is relaunched through the
 //!   declared syntax and must show that turn's reply again.
 //!
-//! It exits non-zero on any mismatch. The declarations are read from the shipped
+//! It exits non-zero on any failed check. The declarations are read from the shipped
 //! built-in registry (claude, codex, agy) and from the `agents.toml` block the README
 //! documents for `dsh`, so the smoke validates exactly what ships. Run it with:
 //!
@@ -588,6 +589,8 @@ fn wait_for_text(server: &Server, session: &str, text: &str, timeout: Duration) 
     }
 }
 
+/// Compare the agent's `--version` with the surface's stamp. A version difference is
+/// reported and is not a failure; a missing stamp, or a version that cannot be read, is.
 fn check_version(binary: &str, surface: &Surface, failures: &mut Vec<String>) {
     let live = Command::new(binary).arg("--version").output();
     let live_text = match live {
@@ -621,9 +624,16 @@ fn check_version(binary: &str, surface: &Surface, failures: &mut Vec<String>) {
         pass(&format!(
             "validated_version {declared:?} matches live {live_text:?}"
         ));
+    } else if version_token(declared).is_some() && version_token(&live_text).is_some() {
+        // P8: a new agent version alone requires no new stamp.
+        println!(
+            "    INFO validated_version {declared:?} differs from live {live_text:?} \
+             (reported, not failed)"
+        );
     } else {
         failures.push(format!(
-            "{binary}: validated_version {declared:?} does not match live {live_text:?}"
+            "{binary}: cannot compare validated_version {declared:?} with live {live_text:?}: \
+             no version number in one of them"
         ));
     }
 }
@@ -1178,6 +1188,75 @@ mod tests {
         assert!(!versions_match("dsh 0.1.5-rc.1", "0.1.5-rc.2"));
         // A stamp with no version at all never matches.
         assert!(!versions_match("dsh", "0.1.5-rc.1"));
+    }
+
+    /// The failures the version check reports for a stand-in agent whose `--version`
+    /// runs `script`, on a surface that carries `stamp`.
+    fn version_failures(name: &str, script: &str, stamp: Option<&str>) -> Vec<String> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let binary = std::env::temp_dir().join(format!(
+            "tt-vendor-smoke-test-{name}-{}",
+            std::process::id()
+        ));
+        std::fs::write(&binary, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut surface = Surface::default();
+        surface.validated_version = stamp.map(str::to_owned);
+        let mut failures = Vec::new();
+        check_version(binary.to_str().unwrap(), &surface, &mut failures);
+        std::fs::remove_file(&binary).unwrap();
+        failures
+    }
+
+    #[test]
+    fn a_version_that_differs_from_the_stamp_is_not_a_failure() {
+        assert_eq!(
+            version_failures("differs", "echo 'agy 1.6.5'", Some("agy 1.6.3")),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn a_surface_without_a_stamp_fails_the_version_check() {
+        let failures = version_failures("unstamped", "echo 'agy 1.6.5'", None);
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(
+            failures[0].contains("no validated_version stamp"),
+            "{failures:?}"
+        );
+    }
+
+    #[test]
+    fn an_agent_whose_version_command_fails_fails_the_version_check() {
+        // The version on stdout differs from the stamp: the exit status decides.
+        let script = "echo 'agy 1.6.5'; echo broken >&2; exit 3";
+        let failures = version_failures("exits", script, Some("agy 1.6.3"));
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(
+            failures[0].contains("--version failed: broken"),
+            "{failures:?}"
+        );
+    }
+
+    #[test]
+    fn an_agent_whose_version_command_cannot_run_fails_the_version_check() {
+        let mut surface = Surface::default();
+        surface.validated_version = Some("agy 1.6.3".to_owned());
+        let mut failures = Vec::new();
+        check_version("/nonexistent/agent", &surface, &mut failures);
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(
+            failures[0].contains("could not run --version"),
+            "{failures:?}"
+        );
+    }
+
+    #[test]
+    fn an_agent_that_prints_no_version_fails_the_version_check() {
+        let failures = version_failures("silent", ":", Some("agy 1.6.3"));
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(failures[0].contains("cannot compare"), "{failures:?}");
     }
 
     #[test]

@@ -1,0 +1,22 @@
+{
+  "issue": {
+    "revision": "246833f538a6bd0de930ee2d4fc77de34b579279",
+    "sha256": "31b408fe066ae0fb41cf61d50494906869fcc45b3a5c9847242d3c48b1662595",
+    "target": "tmux-tools:ISSUE-261229-0945-01"
+  },
+  "receipt_id": "impl-20261229T101027Z",
+  "resolution_mode": "canonical",
+  "schema": "planning-contracts.implementation-receipt.v2",
+  "sources": [
+    {
+      "revision": "64aa2ea7e493d1e929a5e14e947d848712695a16",
+      "sha256": "dc6d07660aa74b83c42c9f41dc4cea5e3a9cc798934128cb5c46ddea4353ce22",
+      "target": "tmux-tools:PRD-260918-0323-01#p8-smoke"
+    },
+    {
+      "revision": "64aa2ea7e493d1e929a5e14e947d848712695a16",
+      "sha256": "095d78b3194a7b9cd5302f8caed381956a06aa69e14ff6271c5dd38499565566",
+      "target": "tmux-tools:PRD-260918-0323-01#verification"
+    }
+  ]
+}
